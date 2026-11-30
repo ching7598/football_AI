@@ -231,6 +231,17 @@
             <div id="load-status" style="font-size:0.8rem;color:#aaa">請等待預設檔載入，或自行選擇兩個 JS 檔</div>
         </div>
 
+        <div class="load-player-box">
+            <h3>比賽控制</h3>
+            <label>開球隊伍：<select id="kickoff-team">
+                <option value="blue">藍隊</option>
+                <option value="red">紅隊</option>
+                <option value="random">隨機</option>
+            </select></label>
+            <button id="btn-start-match">開始比賽</button>
+            <button id="btn-restart-match">重新比賽</button>
+            <div id="match-status">等待開始比賽</div>
+        </div>
         <div class="control-group">
             <label>X 軸分力 (Fx): <span id="val-fx">0.0</span> N</label>
             <input type="range" id="range-fx" min="-20" max="20" step="0.5" value="0">
@@ -260,7 +271,7 @@
                 <span class="score-team" id="score-left" style="color:#ff5252;">0</span> : <span class="score-team" id="score-right" style="color:#42a5f5;">0</span>
             </div>
             <div style="font-size:0.8rem; color:#aaa; margin-bottom:5px;">左門 (紅隊防守) : 右門 (藍隊防守)</div>
-            <div id="kickoff-status" style="font-size:0.8rem;margin:7px 0;color:#ddd">可以開球=false｜已重新開球=true｜球權=blue</div>
+            <div id="kickoff-status" style="font-size:0.8rem;margin:7px 0;color:#ddd">可以開球=false｜已重新開球=false｜球權=blue</div>
             <button class="btn-reset" id="btn-reset-score">🔄 記分板歸零</button>
         </div>
 
@@ -379,14 +390,15 @@
         const restitutionFloor = 0.75, frictionCoefficient = 0.985;
         let scoreLeft = 0, scoreRight = 0;
         // 球權及重新開球狀態由主程式持有，Brain 只能接收副本。
-        const matchState = { canKickoff: false, restarted: true, possession: 'blue' };
+        let matchStarted = false;
+        const matchState = { canKickoff: false, restarted: false, possession: 'blue' };
         function everyoneInOwnHalf() {
             return activePlayers.every(p => p.team === 'blue'
                 ? p.state.position.x >= -1e-6
                 : p.state.position.x <= 1e-6);
         }
         function updateKickoffPermission() {
-            if (!matchState.restarted) matchState.canKickoff = everyoneInOwnHalf();
+            matchState.canKickoff = matchStarted && !matchState.restarted && everyoneInOwnHalf();
         }
         function beginKickoff(possession) {
             resetBall();
@@ -396,6 +408,8 @@
             // 清除舊的追球願望與足球記憶，避免進球前的指令殘留。
             for (const p of activePlayers) {
                 p.wish = null;
+                p.seq++;
+                p.pending = false;
                 p.worker.postMessage({ type: 'reset' });
             }
             updateKickoffPermission();
@@ -694,18 +708,16 @@
         });
 
         document.getElementById('btn-apply').addEventListener('click', () => {
-            if (isPaused) return;
-            if (!matchState.restarted) {
-                loadStatus.textContent =
-                    '等待重新開球：暫時禁止手動對球施力';
-                return;
-            }
-
             const m = parseInt(rangeMass.value) * 0.01;
 
             velocity.x += (parseFloat(rangeFx.value) / m) * 0.1;
             velocity.y += (parseFloat(rangeFy.value) / m) * 0.1;
             velocity.z += (parseFloat(rangeFz.value) / m) * 0.1;
+            if (Math.hypot(+rangeFx.value, +rangeFy.value, +rangeFz.value) > 0) {
+                matchState.restarted = true;
+                matchState.canKickoff = false;
+                document.getElementById('match-status').textContent = '手動施力：覆寫開球限制';
+            }
         });
 
         function resetBall() {
@@ -719,8 +731,35 @@
             isPaused = !isPaused;
             pauseBtn.textContent = isPaused ? '▶ 繼續遊戲' : '⏸ 暫停遊戲';
             pauseBtn.style.background = isPaused ? '#4CAF50' : '#e68a00';
-            document.getElementById('btn-apply').disabled = isPaused;
+
         });
+        function startMatch() {
+            const selected = document.getElementById('kickoff-team').value;
+            const team = selected === 'random' ? (Math.random() < 0.5 ? 'blue' : 'red') : selected;
+            scoreLeft = scoreRight = 0;
+            scoreLeftEl.textContent = scoreRightEl.textContent = '0';
+            for (const p of activePlayers) {
+                Object.assign(p.state.position, p.defensePosition);
+                p.state.velocity.x = p.state.velocity.z = 0;
+                p.state.facing = p.team === 'red' ? Math.PI / 2 : -Math.PI / 2;
+                p.state.stamina = p.physical.maxStamina;
+                p.state.restTimer = p.state.kickCooldown = 0;
+                p.mesh.position.set(p.state.position.x, 0, p.state.position.z);
+                p.mesh.rotation.y = p.state.facing;
+                p.fillMesh.scale.x = 1;
+                p.fillMesh.material.color.setHex(0x4caf50);
+                p.status = '等待開球';
+            }
+            matchStarted = true;
+            isPaused = false;
+            pauseBtn.textContent = '⏸ 暫停遊戲';
+            pauseBtn.style.background = '#e68a00';
+            beginKickoff(team);
+            document.getElementById('match-status').textContent = team === 'blue' ? '藍隊開球' : '紅隊開球';
+            document.getElementById('btn-start-match').disabled = true;
+        }
+        document.getElementById('btn-start-match').addEventListener('click', startMatch);
+        document.getElementById('btn-restart-match').addEventListener('click', startMatch);
         let clock = new THREE.Clock();
 
         function animate() {
@@ -747,6 +786,7 @@
             updateKickoffPermission();
 
             for (const p of activePlayers) {
+                if (!matchStarted) continue;
                 if (!p.pending) {
                     p.pending = true;
                     p.seq++;
@@ -775,12 +815,15 @@
                     }
                     : p.wish;
 
+                const waitingForKickoff = !matchState.restarted;
+                const ruleBallPosition = waitingForKickoff ? ball.position.clone() : ball.position;
+                const ruleBallVelocity = waitingForKickoff ? velocity.clone() : velocity;
                 const result = RULES.advance(
                     p,
                     wish,
                     dt,
-                    ball.position,
-                    velocity,
+                    ruleBallPosition,
+                    ruleBallVelocity,
                     mass,
                     fieldInfo
                 );
@@ -790,6 +833,8 @@
                     !matchState.restarted &&
                     canKick
                 ) {
+                    ball.position.copy(ruleBallPosition);
+                    velocity.copy(ruleBallVelocity);
                     matchState.restarted = true;
                     matchState.canKickoff = false;
                 }
@@ -860,7 +905,7 @@
             }
 
             // 球員兩兩碰撞
-            for (let i = 0; i < activePlayers.length; i++) {
+            for (let i = 0; matchStarted && i < activePlayers.length; i++) {
                 for (
                     let j = i + 1;
                     j < activePlayers.length;
@@ -904,9 +949,15 @@
                 `已重新開球=${matchState.restarted}｜` +
                 `球權=${matchState.possession}`;
 
-            dashboardList.innerHTML = dashHTML;
+            if (matchStarted) dashboardList.innerHTML = dashHTML;
 
             // --- 足球物理運動計算 ---
+            if (!matchState.restarted) {
+                resetBall();
+                controls.update();
+                renderer.render(scene, camera);
+                return;
+            }
             acceleration.set(0, gravity, 0);
 
             velocity.x += acceleration.x * dt;
@@ -945,7 +996,7 @@
             ) {
                 scoreRight++;
                 scoreRightEl.textContent = scoreRight;
-                beginKickoff('red');
+                if (matchStarted) beginKickoff('red'); else resetBall();
 
             } else if (
                 ball.position.x >= boxWidth / 2 - ballRadius &&
@@ -955,7 +1006,7 @@
             ) {
                 scoreLeft++;
                 scoreLeftEl.textContent = scoreLeft;
-                beginKickoff('blue');
+                if (matchStarted) beginKickoff('blue'); else resetBall();
 
             } else if (
                 ball.position.x > maxX || ball.position.x < -maxX ||
