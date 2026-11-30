@@ -1,3 +1,4 @@
+
 /* Trusted match rules. Load this script before the match engine. */
 (function () {
   'use strict';
@@ -21,6 +22,8 @@
     groundFriction: 3.0,
     collisionRestitution: 1.0,
     fovRadians: Math.PI,
+    blindKickForceFactor: 0.10,
+    bodyBallRestitution: 1.0,
     runDrainPerSecond: 600,
     idleRecoveryFactor: 0.22,
     kickStaminaCost: 35,
@@ -107,6 +110,7 @@
     const state = player.state;
     const a = action(wish);
 
+    const ballStep = clamp(dt, 0, 0.1, 0);
     dt = clamp(dt, 0, 0.05, 0);
 
     state.kickCooldown = Math.max(
@@ -232,13 +236,59 @@
       a.kick.z
     );
 
-    const dist = Math.hypot(
-      ball.x - state.position.x,
-      ball.z - state.position.z
-    );
+    const dx = ball.x - state.position.x;
+    const dz = ball.z - state.position.z;
+    const dist = Math.hypot(dx, dz);
+    const fx = Math.sin(state.facing);
+    const fz = Math.cos(state.facing);
+    const fovLimit = Math.cos(SETTINGS.fovRadians / 2);
+    const ballVisible = dist < 1e-8 ||
+      (dx * fx + dz * fz) / dist >= fovLimit - 1e-10;
+    const horizontalForce = Math.hypot(a.kick.x, a.kick.z);
+    const directionVisible = horizontalForce < 1e-8 ||
+      (a.kick.x * fx + a.kick.z * fz) / horizontalForce >= fovLimit - 1e-10;
+
+    // Passive rear-side body collision, independent of brain intent.
+    // Sweep the upcoming ball segment to avoid missing fast balls.
+    if (!ballVisible) {
+      const radius = p.bodyRadius + field.ballRadius;
+      const vx = ballVelocity.x;
+      const vz = ballVelocity.z;
+      const vv = vx * vx + vz * vz;
+      const dot = dx * vx + dz * vz;
+      let t = Infinity;
+      if (dot < 0 && vv > 1e-12) {
+        const c = dist * dist - radius * radius;
+        const disc = dot * dot - vv * c;
+        if (c <= 0) t = 0;
+        else if (disc >= 0) t = (-dot - Math.sqrt(disc)) / vv;
+      }
+      if (t >= 0 && t <= ballStep) {
+        const cy = ball.y + ballVelocity.y * t - 4.9 * t * t;
+        const cx = dx + vx * t;
+        const cz = dz + vz * t;
+        const d = Math.hypot(cx, cz);
+        if (cy + field.ballRadius >= 0 &&
+            cy - field.ballRadius <= p.height / 100 && d > 1e-8) {
+          const nx = cx / d, nz = cz / d;
+          const vn = vx * nx + vz * nz;
+          if (vn < 0) {
+            const j = (1 + SETTINGS.bodyBallRestitution) * vn;
+            ballVelocity.x -= j * nx;
+            ballVelocity.z -= j * nz;
+            // Separate overlapping objects without adding kinetic energy.
+            if (dist < radius) {
+              ball.x = state.position.x + nx * (radius + 1e-6);
+              ball.z = state.position.z + nz * (radius + 1e-6);
+            }
+          }
+        }
+      }
+    }
 
     if (
       force > 0 &&
+      ballVisible &&
       state.restTimer <= 0 &&
       state.kickCooldown <= 0 &&
       state.stamina >= SETTINGS.kickStaminaCost &&
@@ -247,7 +297,7 @@
     ) {
       const allowed = Math.min(
         force,
-        p.maxKickForce
+        p.maxKickForce * (directionVisible ? 1 : SETTINGS.blindKickForceFactor)
       );
 
       const impulse =
