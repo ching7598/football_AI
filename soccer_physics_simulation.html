@@ -265,6 +265,17 @@
         <button id="btn-apply">🚀 手動施力 (Apply Force)</button>
         <button id="btn-pause" style="background:#e68a00">⏸ 暫停遊戲</button>
 
+        <div class="load-player-box">
+            <h3>球場錄製</h3>
+            <button id="btn-record">錄製</button>
+            <label style="margin-top:10px">錄製秒數：
+                <input id="record-seconds" type="number" min="1" step="1" value="180" required style="width:90px">
+            </label>
+            <button id="btn-stop-record" disabled>停止錄製</button>
+            <div id="record-status" role="status" style="margin-top:8px;color:#aaa">尚未錄製</div>
+            <div id="record-downloads"></div>
+        </div>
+
         <div class="scoreboard-panel">
             <h3>即時記分板</h3>
             <div class="score-display">
@@ -1035,6 +1046,145 @@
             controls.update();
             renderer.render(scene, camera);
         }
+
+
+        // 錄製獨立於物理 dt，以實際經過時間每 100 ms 取樣。
+        const recordBtn = document.getElementById('btn-record');
+        const stopRecordBtn = document.getElementById('btn-stop-record');
+        const recordSeconds = document.getElementById('record-seconds');
+        const recordStatus = document.getElementById('record-status');
+        const recordDownloads = document.getElementById('record-downloads');
+        let recording = null;
+        let recordUrls = [];
+
+        function captureRecordingState(r) {
+            const frame = new Map();
+            for (const p of activePlayers) {
+                const id = 'player_' + p.id;
+                if (!r.players.has(id)) {
+                    r.players.set(id, {
+                        id, color: p.team === 'red' ? '#e53935' : '#1e88e5',
+                        height: p.physical.height
+                    });
+                }
+                frame.set(id, [id, p.state.facing, p.state.position.x,
+                    p.mesh.position.y, p.state.position.z]);
+            }
+            frame.set('ball', ['ball', '', ball.position.x, ball.position.y, ball.position.z]);
+            return frame;
+        }
+
+        function recordingElapsed(r, now = performance.now()) {
+            return r.elapsed + (r.paused ? 0 : now - r.started);
+        }
+
+        function recordingTick() {
+            const r = recording;
+            if (!r || r.paused) return;
+            const elapsed = Math.min(r.duration * 1000, recordingElapsed(r));
+            const target = Math.floor(elapsed / 100);
+            if (r.next <= target) {
+                const frame = captureRecordingState(r);
+                // 若瀏覽器延遲，補齊時間格；不捏造中間物理位置。
+                while (r.next <= target) {
+                    r.frames.push(frame);
+                    r.next++;
+                }
+            }
+            recordStatus.textContent = '錄製中｜剩餘 ' +
+                ((r.duration * 1000 - elapsed) / 1000).toFixed(1) + ' 秒';
+            if (elapsed >= r.duration * 1000) finishRecording();
+        }
+
+        function offerRecordingFile(name, content, mime) {
+            const url = URL.createObjectURL(new Blob([content], {type: mime}));
+            recordUrls.push(url);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = name;
+            a.textContent = '下載 ' + name;
+            a.style.display = 'block';
+            recordDownloads.appendChild(a);
+            a.click();
+        }
+
+        function finishRecording() {
+            const r = recording;
+            if (!r) return;
+            clearInterval(r.timer);
+            recording = null;
+            recordBtn.textContent = '錄製';
+            stopRecordBtn.disabled = true;
+            recordSeconds.disabled = false;
+
+            const xml = [
+                '<?xml version="1.0" encoding="UTF-8"?>',
+                '<recording sampleIntervalSeconds="0.1" positionUnit="m" facingUnit="rad">',
+                '  <players>',
+                ...Array.from(r.players.values(), p =>
+                    `    <player id="${p.id}" color="${p.color}" height="${p.height}" heightUnit="cm"/>`),
+                '  </players>',
+                `  <ball id="ball" diameter="${ballRadius * 2}" radius="${ballRadius}" color="#${ball.material.color.getHexString()}" sizeUnit="m"/>`,
+                '</recording>'
+            ].join('\n');
+
+            // 每個時間格一列，每個物件固定五欄。
+            const ids = [...r.players.keys(), 'ball'];
+            const header = ['time_s', ...ids.flatMap(id =>
+                ['id', 'facing', 'x', 'y', 'z'].map(k => id + '_' + k))];
+            const rows = [header.join(',')];
+            const format = v => typeof v === 'number' ? v.toFixed(6) : v;
+            r.frames.forEach((frame, i) => {
+                const cells = [(i / 10).toFixed(1)];
+                for (const id of ids) {
+                    cells.push(...(frame.get(id) || ['', '', '', '', '']).map(format));
+                }
+                rows.push(cells.join(','));
+            });
+            const base = 'football_' + r.timestamp;
+            offerRecordingFile(base + '.xml', xml, 'application/xml;charset=utf-8');
+            offerRecordingFile(base + '.csv', rows.join('\r\n'), 'text/csv;charset=utf-8');
+            recordStatus.textContent = '錄製完成｜' + r.frames.length +
+                ' 筆時間格；若未自動下載，請點下方連結。';
+        }
+
+        recordBtn.addEventListener('click', () => {
+            if (!recording) {
+                const duration = recordSeconds.valueAsNumber;
+                if (!recordSeconds.reportValidity() || !Number.isSafeInteger(duration) ||
+                    duration < 1 || !Number.isSafeInteger(duration * 1000)) return;
+                recordUrls.forEach(url => URL.revokeObjectURL(url));
+                recordUrls = [];
+                recordDownloads.replaceChildren();
+                const r = recording = {
+                    duration, elapsed: 0, started: performance.now(), paused: false,
+                    next: 1, players: new Map(), frames: [],
+                    timestamp: new Date().toISOString().replace(/[:.]/g, '-')
+                };
+                r.frames.push(captureRecordingState(r)); // t = 0.0
+                recordSeconds.disabled = true;
+                stopRecordBtn.disabled = false;
+                recordBtn.textContent = '暫停錄製';
+                r.timer = setInterval(recordingTick, 20);
+                recordingTick();
+            } else if (!recording.paused) {
+                recordingTick();
+                if (!recording) return;
+                recording.elapsed = recordingElapsed(recording);
+                recording.paused = true;
+                recordBtn.textContent = '繼續錄製';
+                recordStatus.textContent = '錄製已暫停';
+            } else {
+                recording.started = performance.now();
+                recording.paused = false;
+                recordBtn.textContent = '暫停錄製';
+                recordingTick();
+            }
+        });
+        stopRecordBtn.addEventListener('click', () => {
+            recordingTick();
+            finishRecording();
+        });
 
         animate();
 
