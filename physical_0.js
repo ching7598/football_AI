@@ -11,7 +11,7 @@ PHYSICAL_PROFILE_START
   "bodyRadius": 0.35,
   "kickDirectionErrorRate": 0.05,
   "kickDirectionErrorMaxDegrees": 30,
-  "brainReactionInterval": 5
+  "brainReactionInterval": 0
 }
 PHYSICAL_PROFILE_END
 */
