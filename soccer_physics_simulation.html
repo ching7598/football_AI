@@ -421,6 +421,8 @@
                 p.wish = null;
                 p.seq++;
                 p.pending = false;
+                p.brainSkipRemaining = 0;
+                p.brainElapsed = 0;
                 p.worker.postMessage({ type: 'reset' });
             }
             updateKickoffPermission();
@@ -572,13 +574,13 @@
                     state: { position: { x, z }, velocity: { x: 0, z: 0 },
                         facing: team === 'red' ? Math.PI / 2 : -Math.PI / 2,
                         stamina: parsed.physical.maxStamina, restTimer: 0, kickCooldown: 0 },
-                    wish: null, status: '等待大腦啟動', pending: false, seq: 0
+                    wish: null, status: '等待大腦啟動', pending: false, seq: 0, brainSkipRemaining: 0, brainElapsed: 0
                 };
                 worker.onmessage = e => {
                     if (e.data.id !== player.seq) return;
                     player.pending = false;
                     if (e.data.error) { player.status = '大腦錯誤'; return; }
-                    player.wish = RULES.action(e.data.wish);
+                    RULES.acceptBrainWish(player, e.data.wish);
                     player.status = String(e.data.wish?.status || '行動中').slice(0, 60);
                 };
                 worker.onerror = e => { player.pending = false; player.status = '大腦執行錯誤'; console.error(e); };
@@ -798,16 +800,18 @@
 
             for (const p of activePlayers) {
                 if (!matchStarted) continue;
-                if (!p.pending) {
+                p.brainElapsed += Math.min(dt, 0.05);
+                if (RULES.brainReady(p, dt)) {
                     p.pending = true;
                     p.seq++;
 
                     p.worker.postMessage({
                         type: 'decide',
                         id: p.seq,
-                        dt,
+                        dt: p.brainElapsed,
                         observation: observe(p)
                     });
+                    p.brainElapsed = 0;
                 }
 
                 // 即使 Brain 嘗試作弊，開球前也只能由

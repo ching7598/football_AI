@@ -10,7 +10,10 @@
     maxKickForce: [30, 200],
     maxStamina: [3000, 15000],
     staminaRecovery: [20, 1000],
-    bodyRadius: [0.25, 0.5]
+    bodyRadius: [0.25, 0.5],
+    kickDirectionErrorRate: [0, 1],
+    kickDirectionErrorMaxDegrees: [0, 180],
+    brainReactionInterval: [0, 120]
   });
 
   const SETTINGS = Object.freeze({
@@ -25,8 +28,9 @@
     blindKickForceFactor: 0.10,
     bodyBallRestitution: 1.0,
     runDrainPerSecond: 600,
+    directionalSpeedFactors: Object.freeze([1, 0.85, 4/7, 10/21, 0.4]),
+    fullPowerKicksPerStamina: 15,
     idleRecoveryFactor: 0.22,
-    kickStaminaCost: 35,
     kickImpulseSeconds: 0.15
   });
 
@@ -45,7 +49,10 @@
       maxKickForce: 120,
       maxStamina: 10000,
       staminaRecovery: 1000,
-      bodyRadius: 0.35
+      bodyRadius: 0.35,
+      kickDirectionErrorRate: 0.05,
+      kickDirectionErrorMaxDegrees: 30,
+      brainReactionInterval: 5
     };
 
     const out = {};
@@ -58,6 +65,7 @@
         defaults[key]
       );
 
+    out.brainReactionInterval = Math.floor(out.brainReactionInterval);
     return Object.freeze(out);
   }
 
@@ -95,6 +103,52 @@
 
       rest: raw.rest === true
     };
+  }
+
+  // Reaction scheduling is enforced by the engine, not the worker.
+  function acceptBrainWish(player, wish) {
+    player.wish = action(wish);
+    player.brainSkipRemaining = player.physical.brainReactionInterval;
+  }
+
+  function brainReady(player, dt) {
+    if (!(dt > 0)) return false;
+    if (player.brainSkipRemaining > 0) {
+      player.brainSkipRemaining--;
+      return false;
+    }
+    return !player.pending;
+  }
+
+  function directionalSpeed(p, facing, x, z) {
+    const length = Math.hypot(x, z);
+    if (length < 1e-12) return 0;
+    const angle = Math.acos(clamp((x * Math.sin(facing) + z * Math.cos(facing)) / length, -1, 1));
+    const index = angle / (Math.PI / 4);
+    const i = Math.min(3, Math.floor(index));
+    const f = SETTINGS.directionalSpeedFactors;
+    return p.maxRunSpeed * (f[i] + (f[i+1] - f[i]) * (index-i));
+  }
+
+  function boundedVelocity(x, z, max) {
+    const speed = Math.hypot(x,z);
+    const scale = speed > max ? max/speed : 1;
+    return {x:x*scale,z:z*scale};
+  }
+
+  // Uniform solid-angle sampling within a 3D cone, preserving force magnitude.
+  function kickDirection(x, y, z, p) {
+    if (Math.random() >= p.kickDirectionErrorRate) return {x,y,z};
+    const c = 1 - Math.random() * (1 - Math.cos(p.kickDirectionErrorMaxDegrees * Math.PI / 180));
+    const s = Math.sqrt(Math.max(0,1-c*c));
+    const phi = Math.random()*2*Math.PI;
+    const ref = Math.abs(y)<0.9 ? {x:0,y:1,z:0} : {x:1,y:0,z:0};
+    let ux = ref.y*z-ref.z*y, uy = ref.z*x-ref.x*z, uz = ref.x*y-ref.y*x;
+    const len = Math.hypot(ux,uy,uz); ux/=len; uy/=len; uz/=len;
+    const vx=y*uz-z*uy, vy=z*ux-x*uz, vz=x*uy-y*ux;
+    return {x:c*x+s*(Math.cos(phi)*ux+Math.sin(phi)*vx),
+            y:c*y+s*(Math.cos(phi)*uy+Math.sin(phi)*vy),
+            z:c*z+s*(Math.cos(phi)*uz+Math.sin(phi)*vz)};
   }
 
   function advance(
@@ -136,37 +190,20 @@
       state.stamina > 0 &&
       Math.hypot(a.move.x, a.move.z) > 0.001;
 
-    const targetVX = running
-      ? a.move.x * p.maxRunSpeed
-      : 0;
-
-    const targetVZ = running
-      ? a.move.z * p.maxRunSpeed
-      : 0;
-
-    // Accelerate/brake with finite traction;
-    // collisions modify the same velocity.
-    const traction = Math.min(
-      1,
-      SETTINGS.groundFriction * dt
-    );
-
-    state.velocity.x +=
-      (targetVX - state.velocity.x) * traction;
-
-    state.velocity.z +=
-      (targetVZ - state.velocity.z) * traction;
-
-    // Keep speed within legal bounds even after collisions.
-    const speed = Math.hypot(
-      state.velocity.x,
-      state.velocity.z
-    );
-
-    if (speed > p.maxRunSpeed) {
-      state.velocity.x *= p.maxRunSpeed / speed;
-      state.velocity.z *= p.maxRunSpeed / speed;
-    }
+    const directionalMax = directionalSpeed(p, state.facing, a.move.x, a.move.z);
+    const targetVX = running ? a.move.x * directionalMax : 0;
+    const targetVZ = running ? a.move.z * directionalMax : 0;
+    const traction = Math.min(1, SETTINGS.groundFriction * dt);
+    const oldX = state.velocity.x, oldZ = state.velocity.z;
+    const v0 = boundedVelocity(oldX * (1-traction), oldZ * (1-traction), p.maxRunSpeed);
+    const v1 = boundedVelocity(oldX + (targetVX-oldX)*traction,
+                               oldZ + (targetVZ-oldZ)*traction, p.maxRunSpeed);
+    state.velocity.x = v1.x;
+    state.velocity.z = v1.z;
+    // Calibrate impulse cost to 600 units/s at 80 kg, 7 m/s, traction rate 3/s.
+    // Delta-v already includes dt: do not multiply by dt again.
+    const staminaDrain = p.weight * Math.hypot(v1.x-v0.x,v1.z-v0.z) *
+      SETTINGS.runDrainPerSecond / (80 * 7 * SETTINGS.groundFriction);
 
     state.position.x = clamp(
       state.position.x + state.velocity.x * dt,
@@ -182,30 +219,8 @@
       state.position.z
     );
 
-    // Running expenditure depends on actual
-    // horizontal speed and body mass.
-    // Baseline: 80 kg at 7 m/s consumes
-    // 600 stamina units per second.
-    // Use speed AFTER acceleration and legal clamping.
     if (running) {
-      const actualSpeed = Math.hypot(
-        state.velocity.x,
-        state.velocity.z
-      );
-
-      const speedFactor = actualSpeed / 7;
-      const weightFactor = p.weight / 80;
-
-      const staminaDrain =
-        SETTINGS.runDrainPerSecond *
-        speedFactor *
-        weightFactor *
-        dt;
-
-      state.stamina = Math.max(
-        0,
-        state.stamina - staminaDrain
-      );
+      state.stamina = Math.max(0, state.stamina - staminaDrain);
     }
     else {
       state.stamina = Math.min(
@@ -286,36 +301,31 @@
       }
     }
 
+    const allowed = Math.min(force, p.maxKickForce * (directionVisible ? 1 : SETTINGS.blindKickForceFactor));
+    const kickCost = p.maxStamina / SETTINGS.fullPowerKicksPerStamina * allowed / p.maxKickForce;
+
     if (
       force > 0 &&
       ballVisible &&
       state.restTimer <= 0 &&
       state.kickCooldown <= 0 &&
-      state.stamina >= SETTINGS.kickStaminaCost &&
+      state.stamina + 1e-9 >= kickCost &&
       dist <= SETTINGS.kickRange + field.ballRadius &&
       ball.y - field.ballRadius < SETTINGS.kickHeight
     ) {
-      const allowed = Math.min(
-        force,
-        p.maxKickForce * (directionVisible ? 1 : SETTINGS.blindKickForceFactor)
-      );
-
-      const impulse =
-        allowed /
-        Math.max(ballMass, 0.1) *
-        SETTINGS.kickImpulseSeconds;
-
-      ballVelocity.x +=
-        a.kick.x / force * impulse;
-
-      ballVelocity.y +=
-        a.kick.y / force * impulse;
-
-      ballVelocity.z +=
-        a.kick.z / force * impulse;
+      const direction = kickDirection(a.kick.x/force, a.kick.y/force, a.kick.z/force, p);
+      // Keep the existing blind-direction limit even after random deflection.
+      const h = Math.hypot(direction.x,direction.z);
+      const actualVisible = h < 1e-8 || (direction.x*fx+direction.z*fz)/h >= fovLimit-1e-10;
+      const actualForce = Math.min(allowed, p.maxKickForce * (actualVisible ? 1 : SETTINGS.blindKickForceFactor));
+      const impulse = actualForce / Math.max(ballMass,0.1) * SETTINGS.kickImpulseSeconds;
+      ballVelocity.x += direction.x * impulse;
+      ballVelocity.y += direction.y * impulse;
+      ballVelocity.z += direction.z * impulse;
 
       state.kickCooldown = SETTINGS.kickCooldown;
-      state.stamina -= SETTINGS.kickStaminaCost;
+      state.stamina = Math.max(0, state.stamina - kickCost);
+      if (state.stamina <= 0) state.restTimer = SETTINGS.restDuration;
 
       kicked = true;
     }
@@ -395,7 +405,10 @@
       physical,
       action,
       advance,
-      collide
+      collide,
+      acceptBrainWish,
+      brainReady,
+      directionalSpeed
     }),
     writable: false,
     configurable: false

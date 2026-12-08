@@ -8,7 +8,10 @@ PHYSICAL_PROFILE_START
   "maxKickForce": 80,
   "maxStamina": 10000,
   "staminaRecovery": 1000,
-  "bodyRadius": 0.35
+  "bodyRadius": 0.35,
+  "kickDirectionErrorRate": 0.05,
+  "kickDirectionErrorMaxDegrees": 30,
+  "brainReactionInterval": 5
 }
 PHYSICAL_PROFILE_END
 */
