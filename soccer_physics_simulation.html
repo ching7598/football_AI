@@ -217,9 +217,13 @@
         <div class="load-player-box">
             <h3>⚙️ 載入球員（四層架構）</h3>
             <label>大腦 JS：<input type="file" id="brain-file" accept=".js"></label>
-            <div id="brain-file-label" style="font-size:0.8rem;color:#aaa">預設 brain_0.js（透過 HTTP 開啟時自動讀取）</div>
+            <div id="brain-file-label" style="font-size:0.8rem;color:#aaa">預設 brain_basic.js（透過 HTTP 開啟時自動讀取）</div>
             <label>身體能力 JS：<input type="file" id="physical-file" accept=".js"></label>
             <div id="physical-file-label" style="font-size:0.8rem;color:#aaa">預設 physical_0.js（透過 HTTP 開啟時自動讀取）</div>
+            <input type="file" id="skill-file" accept=".js" multiple hidden>
+            <button id="btn-skill" type="button">載入能力</button>
+            <button id="btn-clear-skills" type="button">清除能力</button>
+            <div id="skill-label">未載入能力</div>
             <div class="team-selector">
                 <span>選擇隊伍：</span>
                 <label><input type="radio" name="team-choice" value="red"> 紅隊</label>
@@ -499,6 +503,27 @@
             });
         }
         let brainSource = null, physicalSource = null;
+        let skillSources = [];
+        const skillInput=document.getElementById('skill-file');
+        const skillLabel=document.getElementById('skill-label');
+        let skillGeneration=0;
+        document.getElementById('btn-skill').onclick=()=>skillInput.click();
+        document.getElementById('btn-clear-skills').onclick=()=>{skillGeneration++;skillSources=[];skillInput.value='';skillLabel.textContent='未載入能力';};
+        skillInput.onchange=async()=>{
+            const token=++skillGeneration;
+            try {
+                const selected=await Promise.all(Array.from(skillInput.files,async f=>{
+                    if(!/^skill_.*\.js$/i.test(f.name))throw Error('請選擇 skill_*.js');
+                    const source=await readFile(f);
+                    const m=source.match(/SKILL_PROFILE_START\s*([\s\S]*?)\s*SKILL_PROFILE_END/);
+                    return {filename:f.name,source,name:m?String(JSON.parse(m[1]).name||f.name):f.name};
+                }));
+                if(token!==skillGeneration)return;
+                for(const s of selected) {skillSources=skillSources.filter(x=>x.filename!==s.filename);skillSources.push(s);}
+                skillLabel.textContent=skillSources.map(s=>s.name).join(' + ')||'未載入能力';
+            }catch(e){if(token===skillGeneration)skillLabel.textContent='能力載入失敗：'+e.message;}
+            finally{skillInput.value='';}
+        };
         const brainInput = document.getElementById('brain-file');
         const physicalInput = document.getElementById('physical-file');
         const loadBtn = document.getElementById('btn-load-player');
@@ -528,15 +553,15 @@
             }
             validateLoadForm();
         });
-        // 透過本機 HTTP server 開啟時，預設使用 brain_0.js 和 physical_0.js。
+        // 透過本機 HTTP server 開啟時，預設使用 brain_basic.js 和 physical_0.js。
         // 若直接 file:// 開啟，瀏覽器可能禁止 fetch；可改用上方檔案選擇器。
-        Promise.all([fetch('brain_0.js').then(r => { if (!r.ok) throw Error('brain'); return r.text(); }),
+        Promise.all([fetch('brain_basic.js').then(r => { if (!r.ok) throw Error('brain'); return r.text(); }),
                      fetch('physical_0.js').then(r => { if (!r.ok) throw Error('physical'); return r.text(); })])
           .then(([brain, physical]) => {
               if (!brainInput.files.length) brainSource = brain;
               if (!physicalInput.files.length) { parsePhysicalSource(physical); physicalSource = physical; }
               validateLoadForm();
-          }).catch(() => { loadStatus.textContent = '請選取 brain_0.js 與 physical_0.js（直接開啟 HTML 時需手動選檔）'; });
+          }).catch(() => { loadStatus.textContent = '請選取 brain_basic.js 與 physical_0.js（直接開啟 HTML 時需手動選檔）'; });
 
 	loadBtn.addEventListener('click', () => {
 		try {
@@ -559,13 +584,13 @@
                 if (!Number.isFinite(x) || !Number.isFinite(z) || Math.abs(x) > 51.5 || Math.abs(z) > 33)
                     throw new Error('回防座標超出球場範圍');
                 const parsed = parsePhysicalSource(physicalSource);
-                const brain = parseBrainSource(brainSource, brainInput.files[0]?.name || 'brain_0.js');
-                const blob = new Blob([brainSource], { type: 'text/javascript' });
+                const brain = parseBrainSource(brainSource, brainInput.files[0]?.name || 'brain_basic.js');
+                const blob = new Blob([...skillSources.map(s=>s.source+'\n;\n'),brainSource], { type: 'text/javascript' });
                 const url = URL.createObjectURL(blob);
                 let worker;
                 try { worker = new Worker(url); } finally { URL.revokeObjectURL(url); }
                 const id = nextPlayerId++;
-                const name = `${parsed.name} + ${brain.name} #${id}`;
+                const name = `${[parsed.name,brain.name,...skillSources.map(s=>s.name)].join(" + ")} #${id}`;
                 const model = spawnPlayerModel(team, x, z, name);
                 const player = {
                     id, name, team, mesh: model.group, fillMesh: model.fillMesh, worker,
@@ -672,6 +697,7 @@
                     facing: s.facing,
                     stamina: s.stamina,
                     maxStamina: player.physical.maxStamina,
+                    maxRunSpeed: player.physical.maxRunSpeed,
                     resting: s.restTimer > 0
                 },
                 visibleObjects: objects,
@@ -843,6 +869,14 @@
                     fieldInfo
                 );
 
+                if(result.kickError && recording && !recording.paused) {
+                    const r=recording;
+                    const index=Math.min(r.duration*10,Math.max(r.next,Math.ceil(recordingElapsed(r)/100)));
+                    if(!r.errors.has(index))r.errors.set(index,new Map());
+                    const events=r.errors.get(index),id='player_'+p.id;
+                    const v=result.kickError;
+                    events.set(id,[events.get(id),[v.x,v.y,v.z].map(n=>n.toFixed(6)).join('|')].filter(Boolean).join(';'));
+                }
                 if (
                     result.kicked &&
                     !matchState.restarted &&
@@ -1116,6 +1150,7 @@
             const r = recording;
             if (!r) return;
             clearInterval(r.timer);
+            if(r.errors.has(r.next)) {r.frames.push(captureRecordingState(r));r.next++;}
             recording = null;
             recordBtn.textContent = '錄製';
             stopRecordBtn.disabled = true;
@@ -1135,13 +1170,14 @@
             // 每個時間格一列，每個物件固定五欄。
             const ids = [...r.players.keys(), 'ball'];
             const header = ['time_s', ...ids.flatMap(id =>
-                ['id', 'facing', 'x', 'y', 'z'].map(k => id + '_' + k))];
+                (id==='ball'?['id','facing','x','y','z']:['id','facing','x','y','z','error']).map(k => id + '_' + k))];
             const rows = [header.join(',')];
             const format = v => typeof v === 'number' ? v.toFixed(6) : v;
             r.frames.forEach((frame, i) => {
                 const cells = [(i / 10).toFixed(1)];
                 for (const id of ids) {
                     cells.push(...(frame.get(id) || ['', '', '', '', '']).map(format));
+                    if(id!=='ball')cells.push(r.errors.get(i)?.get(id)||'');
                 }
                 rows.push(cells.join(','));
             });
@@ -1162,7 +1198,7 @@
                 recordDownloads.replaceChildren();
                 const r = recording = {
                     duration, elapsed: 0, started: performance.now(), paused: false,
-                    next: 1, players: new Map(), frames: [],
+                    next: 1, players: new Map(), frames: [], errors:new Map(),
                     timestamp: new Date().toISOString().replace(/[:.]/g, '-')
                 };
                 r.frames.push(captureRecordingState(r)); // t = 0.0
