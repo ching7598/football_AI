@@ -146,7 +146,7 @@
     let ux = ref.y*z-ref.z*y, uy = ref.z*x-ref.x*z, uz = ref.x*y-ref.y*x;
     const len = Math.hypot(ux,uy,uz); ux/=len; uy/=len; uz/=len;
     const vx=y*uz-z*uy, vy=z*ux-x*uz, vz=x*uy-y*ux;
-    return {x:c*x+s*(Math.cos(phi)*ux+Math.sin(phi)*vx),
+    return {error:true,x:c*x+s*(Math.cos(phi)*ux+Math.sin(phi)*vx),
             y:c*y+s*(Math.cos(phi)*uy+Math.sin(phi)*vy),
             z:c*z+s*(Math.cos(phi)*uz+Math.sin(phi)*vz)};
   }
@@ -244,6 +244,7 @@
     }
 
     let kicked = false;
+    let kickError = null;
 
     const force = Math.hypot(
       a.kick.x,
@@ -318,6 +319,7 @@
       const h = Math.hypot(direction.x,direction.z);
       const actualVisible = h < 1e-8 || (direction.x*fx+direction.z*fz)/h >= fovLimit-1e-10;
       const actualForce = Math.min(allowed, p.maxKickForce * (actualVisible ? 1 : SETTINGS.blindKickForceFactor));
+      if (direction.error) kickError = {x:direction.x*actualForce,y:direction.y*actualForce,z:direction.z*actualForce};
       const impulse = actualForce / Math.max(ballMass,0.1) * SETTINGS.kickImpulseSeconds;
       ballVelocity.x += direction.x * impulse;
       ballVelocity.y += direction.y * impulse;
@@ -333,6 +335,7 @@
     return {
       running,
       kicked,
+      kickError,
       resting: state.restTimer > 0
     };
   }
