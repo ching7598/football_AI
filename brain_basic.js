@@ -12,6 +12,16 @@ BRAIN_PROFILE_END
 (function () {
   'use strict';
 
+  const skills = (self.footballSkills || []).slice().sort((a,b)=>(a.priority||0)-(b.priority||0));
+  function applySkills(obs, dt, wish, context) {
+    for (const skill of skills) {
+      const patch = skill.apply({obs, dt, wish, ...context});
+      if (patch) wish = {...wish, ...patch};
+    }
+    if (context.mustRest) return {...wish, move:{x:0,z:0},kick:{x:0,y:0,z:0},rest:true};
+    if (!context.mayChaseBall) wish.kick={x:0,y:0,z:0};
+    return wish;
+  }
   let memory = { ball: null, time: 0 };
 
   // 喘氣狀態：
@@ -88,7 +98,7 @@ BRAIN_PROFILE_END
 
       const rest = mustRest;
 
-      return {
+      return applySkills(obs, dt, {
         turn,
 
         move: dist > 0.3 && !rest
@@ -104,7 +114,7 @@ BRAIN_PROFILE_END
           : dist > 0.3
             ? '返回上場分配位置'
             : '等待重新開球'
-      };
+      }, {mustRest,mayChaseBall});
     }
 
     const seenBall = obs.visibleObjects.find(
@@ -233,13 +243,10 @@ BRAIN_PROFILE_END
       }
     }
 
-    return {
-      turn,
-      move,
-      kick,
-      rest: false,
-      status
-    };
+    const ball = memory.ball;
+    const age = ball ? memory.time-ball.seenAt : 0;
+    const ballPosition = ball ? {x:ball.position.x+ball.velocity.x*Math.min(age,1),z:ball.position.z+ball.velocity.z*Math.min(age,1)} : null;
+    return applySkills(obs,dt,{turn,move,kick,rest:false,status},{mustRest,mayChaseBall,seenBall,ball,ballPosition});
   }
 
   self.onmessage = (event) => {
@@ -248,6 +255,7 @@ BRAIN_PROFILE_END
     if (msg.type === 'reset') {
       memory = { ball: null, time: 0 };
       isRecovering = false;
+      for (const skill of skills) if (skill.reset) skill.reset();
       return;
     }
 
