@@ -1061,11 +1061,26 @@
                 ball.position.x > maxX || ball.position.x < -maxX ||
                 ball.position.z > maxZ || ball.position.z < -maxZ
             ) {
-                // 側牆碰撞：將球放在對應的地面邊界，不再反彈。
+                // 出界反彈：依水平入射方向反射，反彈速率固定為 1 m/s。
+                const hitX = Math.abs(ball.position.x) > maxX;
+                const hitZ = Math.abs(ball.position.z) > maxZ;
+                const inwardX = ball.position.x > 0 ? -1 : 1;
+                const inwardZ = ball.position.z > 0 ? -1 : 1;
+
                 ball.position.x = THREE.MathUtils.clamp(ball.position.x, -maxX, maxX);
                 ball.position.z = THREE.MathUtils.clamp(ball.position.z, -maxZ, maxZ);
                 ball.position.y = minY;
-                velocity.set(0, 0, 0);
+
+                if (hitX) velocity.x = inwardX * Math.abs(velocity.x);
+                if (hitZ) velocity.z = inwardZ * Math.abs(velocity.z);
+                velocity.y = 0;
+
+                // 無水平速度時，沿碰撞邊界的內法線返回場內。
+                if (Math.hypot(velocity.x, velocity.z) < 1e-9) {
+                    velocity.x = hitX ? inwardX : 0;
+                    velocity.z = hitZ ? inwardZ : 0;
+                }
+                velocity.normalize().multiplyScalar(1);
             }
 
             if (ball.position.y > maxY) {
