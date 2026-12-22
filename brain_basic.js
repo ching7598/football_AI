@@ -12,16 +12,13 @@ BRAIN_PROFILE_END
 (function () {
   'use strict';
 
-  const skills = (self.footballSkills || []).slice().sort((a,b)=>(a.priority||0)-(b.priority||0));
-  function applySkills(obs, dt, wish, context) {
-    for (const skill of skills) {
-      const patch = skill.apply({obs, dt, wish, ...context});
-      if (patch) wish = {...wish, ...patch};
-    }
-    if (context.mustRest) return {...wish, move:{x:0,z:0},kick:{x:0,y:0,z:0},rest:true};
-    if (!context.mayChaseBall) wish.kick={x:0,y:0,z:0};
-    return wish;
+  const A = self.actions;
+  function finish(obs,dt,wish,context) {
+    const c={obs,dt,memory};
+    return tactic(c,wish,context) || wish;
   }
+function resetTactic(){}
+function tactic(){}
   let memory = { ball: null, time: 0 };
 
   // 喘氣狀態：
@@ -36,15 +33,13 @@ BRAIN_PROFILE_END
     z: 0
   });
 
-  const norm = (x, z) => {
-    const d = Math.hypot(x, z) || 1;
-    return { x: x / d, z: z / d };
-  };
+
 
   function decide(obs, dt) {
     memory.time += dt;
 
     const self = obs.self;
+    const c = {obs,dt,memory};
 
     // 遲滯控制：
     // 避免體力在 8% 附近反覆切換「追球／喘氣」。
@@ -88,21 +83,16 @@ BRAIN_PROFILE_END
       let turn = 0;
 
       if (dist > 0.2) {
-        const desired = Math.atan2(dx, dz);
-
-        turn = Math.atan2(
-          Math.sin(desired - self.facing),
-          Math.cos(desired - self.facing)
-        );
+        turn = A.turn(c,assignedPosition);
       }
 
       const rest = mustRest;
 
-      return applySkills(obs, dt, {
+      return finish(obs, dt, {
         turn,
 
         move: dist > 0.3 && !rest
-          ? norm(dx, dz)
+          ? A.move(c,assignedPosition)
           : { x: 0, z: 0 },
 
         kick: { x: 0, y: 0, z: 0 },
@@ -157,19 +147,10 @@ BRAIN_PROFILE_END
 
         const dist = Math.hypot(dx, dz);
 
-        const desired = Math.atan2(dx, dz);
-
-        let diff = desired - self.facing;
-
-        diff = Math.atan2(
-          Math.sin(diff),
-          Math.cos(diff)
-        );
-
-        turn = diff;
+        turn = A.turn(c,{x:bx,z:bz});
 
         if (dist > 0.48 && !self.resting) {
-          move = norm(dx, dz);
+          move = A.move(c,{x:bx,z:bz});
 
           status = seenBall
             ? '追逐視野內足球'
@@ -199,19 +180,13 @@ BRAIN_PROFILE_END
             ? goal.position.z - bz
             : 0;
 
-          const direction = norm(gx, gz);
-
-          kick = {
-            x: direction.x * 75,
-            y: 12,
-            z: direction.z * 75
-          };
+          kick = A.shoot(c,{x:bx+gx,z:bz+gz});
 
           status = '射門';
         }
       }
     } else {
-      turn = -0.07;
+      turn = A.turn(c,null,{delta:-0.07});
     }
 
     // 統一使用遲滯控制的喘氣狀態。
@@ -239,14 +214,14 @@ BRAIN_PROFILE_END
         obs.defensePosition.z - self.position.z;
 
       if (Math.hypot(dx, dz) > 3) {
-        move = norm(dx, dz);
+        move = A.move(c,obs.defensePosition);
       }
     }
 
     const ball = memory.ball;
     const age = ball ? memory.time-ball.seenAt : 0;
     const ballPosition = ball ? {x:ball.position.x+ball.velocity.x*Math.min(age,1),z:ball.position.z+ball.velocity.z*Math.min(age,1)} : null;
-    return applySkills(obs,dt,{turn,move,kick,rest:false,status},{mustRest,mayChaseBall,seenBall,ball,ballPosition});
+    return finish(obs,dt,{turn,move,kick,rest:false,status},{mustRest,mayChaseBall,seenBall,ball,ballPosition});
   }
 
   self.onmessage = (event) => {
@@ -255,7 +230,7 @@ BRAIN_PROFILE_END
     if (msg.type === 'reset') {
       memory = { ball: null, time: 0 };
       isRecovering = false;
-      for (const skill of skills) if (skill.reset) skill.reset();
+      resetTactic();
       return;
     }
 
