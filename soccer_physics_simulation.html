@@ -215,7 +215,7 @@
 
         <!-- 大腦與身體分開載入；JS 不會在主頁面執行 -->
         <div class="load-player-box">
-            <h3>⚙️ 載入球員（四層架構）</h3>
+            <h3>⚙️ 載入球員（五層架構）</h3>
             <label>大腦 JS：<input type="file" id="brain-file" accept=".js"></label>
             <div id="brain-file-label" style="font-size:0.8rem;color:#aaa">預設 brain_basic.js（透過 HTTP 開啟時自動讀取）</div>
             <label>身體能力 JS：<input type="file" id="physical-file" accept=".js"></label>
@@ -502,7 +502,7 @@
                 reader.readAsText(file);
             });
         }
-        let brainSource = null, physicalSource = null;
+        let brainSource = null, physicalSource = null, actionSource = null;
         let skillSources = [];
         const skillInput=document.getElementById('skill-file');
         const skillLabel=document.getElementById('skill-label');
@@ -531,7 +531,7 @@
         function validateLoadForm() {
             const x = Number(document.getElementById('defense-x').value);
             const z = Number(document.getElementById('defense-z').value);
-            const valid = brainSource && physicalSource && Number.isFinite(x) && Number.isFinite(z) &&
+            const valid = actionSource && brainSource && physicalSource && Number.isFinite(x) && Number.isFinite(z) &&
                 Math.abs(x) <= boxWidth / 2 - 1 && Math.abs(z) <= boxDepth / 2 - 1;
             loadBtn.disabled = !valid;
             if (valid) loadStatus.textContent = '大腦與身體檔案就緒，可以載入球員';
@@ -555,6 +555,9 @@
         });
         // 透過本機 HTTP server 開啟時，預設使用 brain_basic.js 和 physical_0.js。
         // 若直接 file:// 開啟，瀏覽器可能禁止 fetch；可改用上方檔案選擇器。
+        const embeddedActions = "// Shared action API, one instance per player worker. No tactical decisions.\n(function(){\n'use strict';\nconst zero=()=>({x:0,z:0}), zeroKick=()=>({x:0,y:0,z:0});\nconst wrap=a=>Math.atan2(Math.sin(a),Math.cos(a));\nconst clamp=(x,a,b)=>Math.max(a,Math.min(b,x));\nconst pos=t=>t.position||t;\nfunction resolve(c,t){if(typeof t==='string'||typeof t==='number')return c.obs.visibleObjects.find(o=>o.id===t||o.id==='player_'+t)||c.memory.objects?.[t]||(t==='ball'?c.memory.ball:null);return t;}\nfunction ball(c){return c.obs.visibleObjects.find(o=>o.type==='ball')||c.memory.ball;}\nfunction force(c,v){const m=c.obs.ballMass, impulse=c.obs.physics.kickImpulseSeconds;const f={x:v.x*m/impulse,y:(v.y||0)*m/impulse,z:v.z*m/impulse};const n=Math.hypot(f.x,f.y,f.z);const k=n?Math.min(1,c.obs.self.maxKickForce/n):0;return {x:f.x*k,y:f.y*k,z:f.z*k};}\nfunction full(c,t,elevation=0){const b=ball(c);t=resolve(c,t);if(!b||!t)return zeroKick();const q=pos(t),dx=q.x-b.position.x,dz=q.z-b.position.z,d=Math.hypot(dx,dz);if(!d)return zeroKick();const f=c.obs.self.maxKickForce;return {x:dx/d*f*Math.cos(elevation),y:f*Math.sin(elevation),z:dz/d*f*Math.cos(elevation)};}\nfunction directionLimit(c,x,z){const s=c.obs.self,f=c.obs.physics.directionalSpeedFactors;const i=Math.acos(clamp(x*Math.sin(s.facing)+z*Math.cos(s.facing),-1,1))/(Math.PI/4),j=Math.min(3,Math.floor(i));return s.maxRunSpeed*(f[j]+(f[j+1]-f[j])*(i-j));}\nself.actions={\n zero,zeroKick,resolve,ball,force,\n turn(c,target,options={}){if(options.delta!==undefined)return wrap(options.delta);if(options.angle!==undefined)return wrap(options.angle-c.obs.self.facing);target=resolve(c,target);if(!target)return 0;const p=pos(target),s=c.obs.self;return wrap(Math.atan2(p.x-s.position.x,p.z-s.position.z)-s.facing);},\n move(c,target,arrivalMs=0,options={}){target=resolve(c,target);if(!target)return zero();const s=c.obs.self,p=pos(target),dx=p.x-s.position.x,dz=p.z-s.position.z,d=Math.hypot(dx,dz);if(d<1e-9)return zero();const x=dx/d,z=dz/d,limit=directionLimit(c,x,z);const speed=Math.min(limit,arrivalMs>0?d/(arrivalMs/1000):Infinity,options.speed??Infinity,limit*(options.effort??1));if(options.coast&&Math.hypot(s.velocity.x,s.velocity.z)>speed)return zero();return {x:x*speed/limit,z:z*speed/limit};},\n shoot(c,target,options={}){return full(c,target,options.elevation??Math.atan2(12,75));},\n pass(c,target,options={}){return full(c,target,options.elevation??0);},\n stopBall(c,options={}){const b=ball(c);if(!b)return zeroKick();return force(c,{x:-b.velocity.x,y:-(b.velocity.y||0),z:-b.velocity.z});},\n dribble(c,target,arrivalMs,options={}){const b=ball(c);target=resolve(c,target);if(!b||!target||!(arrivalMs>0))return {move:zero(),kick:zeroKick(),turn:0};const p=pos(target),s=c.obs.self,dx=p.x-s.position.x,dz=p.z-s.position.z,d=Math.hypot(dx,dz),t=arrivalMs/1000;const speed=Math.min(s.maxRunSpeed,d/t),lead=options.lead??0.55;const q={x:p.x+(d?dx/d*lead:0),z:p.z+(d?dz/d*lead:0)};const bx=q.x-b.position.x,bz=q.z-b.position.z;const k=-60*Math.log(c.obs.physics.frictionCoefficient),factor=k/(1-Math.exp(-k*t));const vx=options.ballVelocity?.x??bx*factor,vz=options.ballVelocity?.z??bz*factor;return {move:this.move(c,p,arrivalMs,{speed}),kick:force(c,{x:vx-b.velocity.x,y:-(b.velocity.y||0),z:vz-b.velocity.z}),turn:this.turn(c,p)};}\n};\n})();\n";
+        if(location.protocol==='file:'){actionSource=embeddedActions;validateLoadForm();}
+        else fetch('action_basic.js').then(r=>{if(!r.ok)throw Error('action_basic.js');return r.text();}).then(s=>{actionSource=s;validateLoadForm();}).catch(e=>{loadStatus.textContent='基礎動作載入失敗：'+e.message;});
         Promise.all([fetch('brain_basic.js').then(r => { if (!r.ok) throw Error('brain'); return r.text(); }),
                      fetch('physical_0.js').then(r => { if (!r.ok) throw Error('physical'); return r.text(); })])
           .then(([brain, physical]) => {
@@ -565,7 +568,7 @@
 
 	loadBtn.addEventListener('click', () => {
 		try {
-			if (!brainSource || !physicalSource) throw new Error('請先選擇大腦和身體檔案');
+			if (!actionSource || !brainSource || !physicalSource) throw new Error('請先選擇大腦和身體檔案');
 
 				const team = document.querySelector('input[name="team-choice"]:checked').value;
 
@@ -585,7 +588,7 @@
                     throw new Error('回防座標超出球場範圍');
                 const parsed = parsePhysicalSource(physicalSource);
                 const brain = parseBrainSource(brainSource, brainInput.files[0]?.name || 'brain_basic.js');
-                const blob = new Blob([...skillSources.map(s=>s.source+'\n;\n'),brainSource], { type: 'text/javascript' });
+                const blob = new Blob([actionSource+'\n;\n',...skillSources.map(s=>s.source+'\n;\n'),brainSource], { type: 'text/javascript' });
                 const url = URL.createObjectURL(blob);
                 let worker;
                 try { worker = new Worker(url); } finally { URL.revokeObjectURL(url); }
@@ -698,8 +701,11 @@
                     stamina: s.stamina,
                     maxStamina: player.physical.maxStamina,
                     maxRunSpeed: player.physical.maxRunSpeed,
+                    maxKickForce: player.physical.maxKickForce,
                     resting: s.restTimer > 0
                 },
+                ballMass: Number(rangeMass.value)*0.01,
+                physics: {kickImpulseSeconds:RULES.SETTINGS.kickImpulseSeconds,directionalSpeedFactors:[...RULES.SETTINGS.directionalSpeedFactors],frictionCoefficient},
                 visibleObjects: objects,
                 defensePosition: { ...player.defensePosition },
                 assignedPosition: { ...player.assignedPosition },
