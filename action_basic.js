@@ -1,3 +1,4 @@
+function installBasicActions() {
 // Shared action API, one instance per player worker. No tactical decisions.
 (function(){
 'use strict';
@@ -20,3 +21,5 @@ self.actions={
  dribble(c,target,arrivalMs,options={}){const b=ball(c);target=resolve(c,target);if(!b||!target||!(arrivalMs>0))return {move:zero(),kick:zeroKick(),turn:0};const p=pos(target),s=c.obs.self,dx=p.x-s.position.x,dz=p.z-s.position.z,d=Math.hypot(dx,dz),t=arrivalMs/1000;const speed=Math.min(s.maxRunSpeed,d/t),lead=options.lead??0.55;const q={x:p.x+(d?dx/d*lead:0),z:p.z+(d?dz/d*lead:0)};const bx=q.x-b.position.x,bz=q.z-b.position.z;const k=-60*Math.log(c.obs.physics.frictionCoefficient),factor=k/(1-Math.exp(-k*t));const vx=options.ballVelocity?.x??bx*factor,vz=options.ballVelocity?.z??bz*factor;return {move:this.move(c,p,arrivalMs,{speed}),kick:force(c,{x:vx-b.velocity.x,y:-(b.velocity.y||0),z:vz-b.velocity.z}),turn:this.turn(c,p)};}
 };
 })();
+
+}

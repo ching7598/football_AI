@@ -202,6 +202,11 @@
 
     <!-- 載入球員共通規則與基礎類別 -->
     <script src="human_law.js"></script>
+    <script src="api_brain.js"></script>
+    <script src="intent_validator.js"></script>
+    <script src="action_basic.js"></script>
+    <script src="worker_brain.js"></script>
+    <script src="worker_action.js"></script>
     <!-- 球員大腦在獨立 Worker 執行；不再載入 player0.js -->
 </head>
 <body>
@@ -425,6 +430,7 @@
                 p.wish = null;
                 p.seq++;
                 p.pending = false;
+                p.phase = null;
                 p.brainSkipRemaining = 0;
                 p.brainElapsed = 0;
                 p.worker.postMessage({ type: 'reset' });
@@ -555,9 +561,16 @@
         });
         // 透過本機 HTTP server 開啟時，預設使用 brain_basic.js 和 physical_0.js。
         // 若直接 file:// 開啟，瀏覽器可能禁止 fetch；可改用上方檔案選擇器。
-        const embeddedActions = "// Shared action API, one instance per player worker. No tactical decisions.\n(function(){\n'use strict';\nconst zero=()=>({x:0,z:0}), zeroKick=()=>({x:0,y:0,z:0});\nconst wrap=a=>Math.atan2(Math.sin(a),Math.cos(a));\nconst clamp=(x,a,b)=>Math.max(a,Math.min(b,x));\nconst pos=t=>t.position||t;\nfunction resolve(c,t){if(typeof t==='string'||typeof t==='number')return c.obs.visibleObjects.find(o=>o.id===t||o.id==='player_'+t)||c.memory.objects?.[t]||(t==='ball'?c.memory.ball:null);return t;}\nfunction ball(c){return c.obs.visibleObjects.find(o=>o.type==='ball')||c.memory.ball;}\nfunction force(c,v){const m=c.obs.ballMass, impulse=c.obs.physics.kickImpulseSeconds;const f={x:v.x*m/impulse,y:(v.y||0)*m/impulse,z:v.z*m/impulse};const n=Math.hypot(f.x,f.y,f.z);const k=n?Math.min(1,c.obs.self.maxKickForce/n):0;return {x:f.x*k,y:f.y*k,z:f.z*k};}\nfunction full(c,t,elevation=0){const b=ball(c);t=resolve(c,t);if(!b||!t)return zeroKick();const q=pos(t),dx=q.x-b.position.x,dz=q.z-b.position.z,d=Math.hypot(dx,dz);if(!d)return zeroKick();const f=c.obs.self.maxKickForce;return {x:dx/d*f*Math.cos(elevation),y:f*Math.sin(elevation),z:dz/d*f*Math.cos(elevation)};}\nfunction directionLimit(c,x,z){const s=c.obs.self,f=c.obs.physics.directionalSpeedFactors;const i=Math.acos(clamp(x*Math.sin(s.facing)+z*Math.cos(s.facing),-1,1))/(Math.PI/4),j=Math.min(3,Math.floor(i));return s.maxRunSpeed*(f[j]+(f[j+1]-f[j])*(i-j));}\nself.actions={\n zero,zeroKick,resolve,ball,force,\n turn(c,target,options={}){if(options.delta!==undefined)return wrap(options.delta);if(options.angle!==undefined)return wrap(options.angle-c.obs.self.facing);target=resolve(c,target);if(!target)return 0;const p=pos(target),s=c.obs.self;return wrap(Math.atan2(p.x-s.position.x,p.z-s.position.z)-s.facing);},\n move(c,target,arrivalMs=0,options={}){target=resolve(c,target);if(!target)return zero();const s=c.obs.self,p=pos(target),dx=p.x-s.position.x,dz=p.z-s.position.z,d=Math.hypot(dx,dz);if(d<1e-9)return zero();const x=dx/d,z=dz/d,limit=directionLimit(c,x,z);const speed=Math.min(limit,arrivalMs>0?d/(arrivalMs/1000):Infinity,options.speed??Infinity,limit*(options.effort??1));if(options.coast&&Math.hypot(s.velocity.x,s.velocity.z)>speed)return zero();return {x:x*speed/limit,z:z*speed/limit};},\n shoot(c,target,options={}){return full(c,target,options.elevation??Math.atan2(12,75));},\n pass(c,target,options={}){return full(c,target,options.elevation??0);},\n stopBall(c,options={}){const b=ball(c);if(!b)return zeroKick();return force(c,{x:-b.velocity.x,y:-(b.velocity.y||0),z:-b.velocity.z});},\n dribble(c,target,arrivalMs,options={}){const b=ball(c);target=resolve(c,target);if(!b||!target||!(arrivalMs>0))return {move:zero(),kick:zeroKick(),turn:0};const p=pos(target),s=c.obs.self,dx=p.x-s.position.x,dz=p.z-s.position.z,d=Math.hypot(dx,dz),t=arrivalMs/1000;const speed=Math.min(s.maxRunSpeed,d/t),lead=options.lead??0.55;const q={x:p.x+(d?dx/d*lead:0),z:p.z+(d?dz/d*lead:0)};const bx=q.x-b.position.x,bz=q.z-b.position.z;const k=-60*Math.log(c.obs.physics.frictionCoefficient),factor=k/(1-Math.exp(-k*t));const vx=options.ballVelocity?.x??bx*factor,vz=options.ballVelocity?.z??bz*factor;return {move:this.move(c,p,arrivalMs,{speed}),kick:force(c,{x:vx-b.velocity.x,y:-(b.velocity.y||0),z:vz-b.velocity.z}),turn:this.turn(c,p)};}\n};\n})();\n";
-        if(location.protocol==='file:'){actionSource=embeddedActions;validateLoadForm();}
-        else fetch('action_basic.js').then(r=>{if(!r.ok)throw Error('action_basic.js');return r.text();}).then(s=>{actionSource=s;validateLoadForm();}).catch(e=>{loadStatus.textContent='基礎動作載入失敗：'+e.message;});
+        // Classic scripts load from file://; serialize only self-contained installers.
+        const workerSource = fn => '(' + fn.toString() + ')();\n;\n';
+        const brainAPI = workerSource(installBrainAPI);
+        const brainRunner = workerSource(installBrainWorker);
+        const actionRunner = workerSource(installActionWorker);
+        actionSource = workerSource(installBasicActions);
+        validateLoadForm();
+        if(location.protocol === 'file:') {
+            loadStatus.textContent = '請手動選取 Brain 與 Physical 檔案';
+        } else {
         Promise.all([fetch('brain_basic.js').then(r => { if (!r.ok) throw Error('brain'); return r.text(); }),
                      fetch('physical_0.js').then(r => { if (!r.ok) throw Error('physical'); return r.text(); })])
           .then(([brain, physical]) => {
@@ -565,6 +578,7 @@
               if (!physicalInput.files.length) { parsePhysicalSource(physical); physicalSource = physical; }
               validateLoadForm();
           }).catch(() => { loadStatus.textContent = '請選取 brain_basic.js 與 physical_0.js（直接開啟 HTML 時需手動選檔）'; });
+        }
 
 	loadBtn.addEventListener('click', () => {
 		try {
@@ -588,15 +602,15 @@
                     throw new Error('回防座標超出球場範圍');
                 const parsed = parsePhysicalSource(physicalSource);
                 const brain = parseBrainSource(brainSource, brainInput.files[0]?.name || 'brain_basic.js');
-                const blob = new Blob([actionSource+'\n;\n',...skillSources.map(s=>s.source+'\n;\n'),brainSource], { type: 'text/javascript' });
-                const url = URL.createObjectURL(blob);
-                let worker;
-                try { worker = new Worker(url); } finally { URL.revokeObjectURL(url); }
+                function makeWorker(parts){const url=URL.createObjectURL(new Blob(parts,{type:'text/javascript'}));try{return new Worker(url);}finally{URL.revokeObjectURL(url);}}
+                const worker=makeWorker([brainAPI,'\n;\n',brainSource,'\n;\n',brainRunner]);
+                let actionWorker;
+                try {actionWorker=makeWorker([actionSource,'\n;\n',...skillSources.map(s=>s.source+'\n;\n'),actionRunner]);} catch(e){worker.terminate();throw e;}
                 const id = nextPlayerId++;
                 const name = `${[parsed.name,brain.name,...skillSources.map(s=>s.name)].join(" + ")} #${id}`;
                 const model = spawnPlayerModel(team, x, z, name);
                 const player = {
-                    id, name, team, mesh: model.group, fillMesh: model.fillMesh, worker,
+                    id, name, team, mesh: model.group, fillMesh: model.fillMesh, worker, actionWorker, phase: null,
                     physical: parsed.physical, defensePosition: { x, z },
                     assignedPosition: { x, z },
                     state: { position: { x, z }, velocity: { x: 0, z: 0 },
@@ -604,14 +618,30 @@
                         stamina: parsed.physical.maxStamina, restTimer: 0, kickCooldown: 0 },
                     wish: null, status: '等待大腦啟動', pending: false, seq: 0, brainSkipRemaining: 0, brainElapsed: 0
                 };
+                const fail = message => {player.pending=false;player.phase=null;player.wish=null;player.status=message;};
+                const finish = (wish,status) => {player.pending=false;player.phase=null;RULES.acceptBrainWish(player,wish);player.status=status;};
                 worker.onmessage = e => {
-                    if (e.data.id !== player.seq) return;
-                    player.pending = false;
-                    if (e.data.error) { player.status = '大腦錯誤'; return; }
-                    RULES.acceptBrainWish(player, e.data.wish);
-                    player.status = String(e.data.wish?.status || '行動中').slice(0, 60);
+                    if (!player.pending || player.phase!=='brain' || e.data.id!==player.seq) return;
+                    if(e.data.error){fail('大腦錯誤：'+e.data.error);return;}
+                    try {
+                        const w=e.data.wish||{}, obs=observe(player);
+                        if(w.ballAction!=null && w.kick!=null && !(w.kick.x===0&&w.kick.y===0&&w.kick.z===0))throw Error('重複球動作');
+                        const intent=validateIntent(w.ballAction??w.kick,obs);
+                        const base=RULES.action({turn:w.turn,move:w.move,rest:w.rest});
+                        const status=String(w.status||'行動中').slice(0,60);
+                        if(!intent){finish(base,status);return;}
+                        player.phase='action';player.actionBase=base;player.actionStatus=status;
+                        player.wish=null;
+                        actionWorker.postMessage({type:'execute',id:player.seq,intent,observation:obs,dt:player.decisionDt});
+                    }catch(err){fail(String(err));}
                 };
-                worker.onerror = e => { player.pending = false; player.status = '大腦執行錯誤'; console.error(e); };
+                actionWorker.onmessage=e=>{
+                    if(!player.pending||player.phase!=='action'||e.data.id!==player.seq)return;
+                    if(e.data.error){fail('動作錯誤：'+e.data.error);return;}
+                    finish({...player.actionBase,kick:e.data.kick},player.actionStatus);
+                };
+                worker.onerror=e=>{fail('大腦執行錯誤');console.error(e);};
+                actionWorker.onerror=e=>{fail('動作執行錯誤');console.error(e);};
                 activePlayers.push(player);
                 updateKickoffPermission();
                 loadStatus.textContent = '已載入 ' + name + '（' + team + '）';
@@ -835,6 +865,8 @@
                 p.brainElapsed += Math.min(dt, 0.05);
                 if (RULES.brainReady(p, dt)) {
                     p.pending = true;
+                    p.phase = "brain";
+                    p.decisionDt = p.brainElapsed;
                     p.seq++;
 
                     p.worker.postMessage({

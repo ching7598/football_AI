@@ -95,7 +95,7 @@ function tactic(){}
           ? A.move(c,assignedPosition)
           : { x: 0, z: 0 },
 
-        kick: { x: 0, y: 0, z: 0 },
+        kick: A.zeroKick(),
 
         rest,
 
@@ -122,7 +122,7 @@ function tactic(){}
 
     let turn = 0;
     let move = { x: 0, z: 0 };
-    let kick = { x: 0, y: 0, z: 0 };
+    let kick = A.zeroKick();
 
     let status = '尋找足球';
 
@@ -192,7 +192,7 @@ function tactic(){}
     // 統一使用遲滯控制的喘氣狀態。
     if (mustRest) {
       move = { x: 0, z: 0 };
-      kick = { x: 0, y: 0, z: 0 };
+      kick = A.zeroKick();
 
       status = '停下喘氣';
 
@@ -224,28 +224,5 @@ function tactic(){}
     return finish(obs,dt,{turn,move,kick,rest:false,status},{mustRest,mayChaseBall,seenBall,ball,ballPosition});
   }
 
-  self.onmessage = (event) => {
-    const msg = event.data;
-
-    if (msg.type === 'reset') {
-      memory = { ball: null, time: 0 };
-      isRecovering = false;
-      resetTactic();
-      return;
-    }
-
-    if (msg.type !== 'decide') return;
-
-    try {
-      self.postMessage({
-        id: msg.id,
-        wish: decide(msg.observation, msg.dt)
-      });
-    } catch (err) {
-      self.postMessage({
-        id: msg.id,
-        error: String(err)
-      });
-    }
-  };
+  self.brain = { decide, reset: function(){ memory = { ball: null, time: 0 }; isRecovering = false; resetTactic(); } };
 })();
