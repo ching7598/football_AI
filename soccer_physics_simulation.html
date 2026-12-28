@@ -236,7 +236,9 @@
             </div>
             <label>回防 X：<input type="number" id="defense-x" min="-52" max="52" step="0.5" value="20" style="width:75px"></label>
             <label>回防 Z：<input type="number" id="defense-z" min="-33" max="33" step="0.5" value="0" style="width:75px"></label>
-            <button id="btn-load-player" disabled>載入球員</button>
+            <button id="btn-load-player" disabled>載入/選擇球員</button>
+            <button id="btn-unselect" type="button">取消選取</button>
+            <div id="selection-label">新增模式</div>
             <div id="load-status" style="font-size:0.8rem;color:#aaa">請等待預設檔載入，或自行選擇兩個 JS 檔</div>
         </div>
 
@@ -476,7 +478,16 @@
             group.rotation.y = (teamColor === 'red') ? Math.PI / 2 : -Math.PI / 2;
             scene.add(group);
 
-            return { group, fillMesh };
+            const markerCanvas = document.createElement('canvas');
+            markerCanvas.width = markerCanvas.height = 128;
+            const ctx = markerCanvas.getContext('2d');
+            ctx.strokeStyle = '#173b19'; ctx.lineWidth = 17; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+            ctx.beginPath(); ctx.moveTo(25,65); ctx.lineTo(52,92); ctx.lineTo(105,30); ctx.stroke();
+            ctx.strokeStyle = '#aaff77'; ctx.lineWidth = 10; ctx.stroke();
+            const marker = new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(markerCanvas),depthTest:false}));
+            marker.position.set(0,3.0,0); marker.scale.set(1.8,1.8,1); marker.visible=false; marker.renderOrder=100;
+            group.add(marker);
+            return { group, fillMesh, marker, jerseyMat };
         }
 
         // 解析設定檔的 JSON 區塊，不執行 physical_0.js 的任何程式。
@@ -510,13 +521,23 @@
         }
         let brainSource = null, physicalSource = null, actionSource = null;
         let skillSources = [];
+        let selectedPlayer = null, brainFilename = '', physicalFilename = '';
+        let brainGeneration = 0, physicalGeneration = 0;
+        let skillLoading = false;
+        const brainLabel = document.getElementById('brain-file-label');
+        const physicalLabel = document.getElementById('physical-file-label');
+        function refreshLabels(){
+            brainLabel.textContent = brainFilename || '未載入大腦';
+            physicalLabel.textContent = physicalFilename || '未載入身體能力';
+            skillLabel.textContent = skillSources.map(s=>s.filename+' ('+s.name+')').join(' + ') || '未載入能力';
+        }
         const skillInput=document.getElementById('skill-file');
         const skillLabel=document.getElementById('skill-label');
         let skillGeneration=0;
         document.getElementById('btn-skill').onclick=()=>skillInput.click();
-        document.getElementById('btn-clear-skills').onclick=()=>{skillGeneration++;skillSources=[];skillInput.value='';skillLabel.textContent='未載入能力';};
+        document.getElementById('btn-clear-skills').onclick=()=>{skillGeneration++;skillLoading=false;skillSources=[];skillInput.value='';refreshLabels();validateLoadForm();};
         skillInput.onchange=async()=>{
-            const token=++skillGeneration;
+            const token=++skillGeneration; skillLoading=true; validateLoadForm();
             try {
                 const selected=await Promise.all(Array.from(skillInput.files,async f=>{
                     if(!/^skill_.*\.js$/i.test(f.name))throw Error('請選擇 skill_*.js');
@@ -526,9 +547,9 @@
                 }));
                 if(token!==skillGeneration)return;
                 for(const s of selected) {skillSources=skillSources.filter(x=>x.filename!==s.filename);skillSources.push(s);}
-                skillLabel.textContent=skillSources.map(s=>s.name).join(' + ')||'未載入能力';
+                refreshLabels();
             }catch(e){if(token===skillGeneration)skillLabel.textContent='能力載入失敗：'+e.message;}
-            finally{skillInput.value='';}
+            finally{if(token===skillGeneration){skillLoading=false;skillInput.value='';validateLoadForm();}}
         };
         const brainInput = document.getElementById('brain-file');
         const physicalInput = document.getElementById('physical-file');
@@ -537,27 +558,67 @@
         function validateLoadForm() {
             const x = Number(document.getElementById('defense-x').value);
             const z = Number(document.getElementById('defense-z').value);
-            const valid = actionSource && brainSource && physicalSource && Number.isFinite(x) && Number.isFinite(z) &&
+            const valid = !skillLoading && actionSource && brainSource && physicalSource && Number.isFinite(x) && Number.isFinite(z) &&
                 Math.abs(x) <= boxWidth / 2 - 1 && Math.abs(z) <= boxDepth / 2 - 1;
             loadBtn.disabled = !valid;
-            if (valid) loadStatus.textContent = '大腦與身體檔案就緒，可以載入球員';
+            if (valid) loadStatus.textContent = selectedPlayer ? '設定就緒，可以更新球員 #'+selectedPlayer.id : '大腦與身體檔案就緒，可以新增球員';
         }
         for (const id of ['defense-x', 'defense-z']) document.getElementById(id).addEventListener('input', validateLoadForm);
         brainInput.addEventListener('change', async () => {
-            brainSource = null;
-            if (brainInput.files[0]) {
-                try { brainSource = await readFile(brainInput.files[0]); }
-                catch (e) { loadStatus.textContent = '大腦檔讀取失敗：' + e.message; }
-            }
-            validateLoadForm();
+            const token=++brainGeneration, file=brainInput.files[0];
+            if(!file)return;
+            brainSource=null; brainFilename=''; refreshLabels(); validateLoadForm();
+            try { const source=await readFile(file); if(token!==brainGeneration)return;
+                parseBrainSource(source,file.name); brainSource=source; brainFilename=file.name;
+            } catch(e){if(token===brainGeneration)loadStatus.textContent='大腦檔讀取失敗：'+e.message;}
+            if(token===brainGeneration){refreshLabels();validateLoadForm();}
         });
         physicalInput.addEventListener('change', async () => {
-            physicalSource = null;
-            if (physicalInput.files[0]) {
-                try { physicalSource = await readFile(physicalInput.files[0]); parsePhysicalSource(physicalSource); }
-                catch (e) { loadStatus.textContent = '身體檔無效：' + e.message; }
+            const token=++physicalGeneration, file=physicalInput.files[0];
+            if(!file)return;
+            physicalSource=null; physicalFilename=''; refreshLabels();validateLoadForm();
+            try {const source=await readFile(file); if(token!==physicalGeneration)return;
+                parsePhysicalSource(source); physicalSource=source; physicalFilename=file.name;
+            }catch(e){if(token===physicalGeneration)loadStatus.textContent='身體檔無效：'+e.message;}
+            if(token===physicalGeneration){refreshLabels();validateLoadForm();}
+        });
+        function selectPlayer(player){
+            if(selectedPlayer)selectedPlayer.marker.visible=false;
+            selectedPlayer=player;
+            document.getElementById('selection-label').textContent=player?'編輯球員 #'+player.id:'新增模式';
+            if(player){
+                player.marker.visible=true;
+                brainGeneration++;physicalGeneration++;skillGeneration++;skillLoading=false;
+                brainInput.value=physicalInput.value=skillInput.value='';
+                ({brainSource,physicalSource,brainFilename,physicalFilename}=player.config);
+                skillSources=player.config.skillSources.slice();
+                document.querySelector('input[name="team-choice"][value="'+player.team+'"]').checked=true;
+                document.getElementById('defense-x').value=player.defensePosition.x;
+                document.getElementById('defense-z').value=player.defensePosition.z;
+                refreshLabels();
             }
             validateLoadForm();
+        }
+        document.getElementById('btn-unselect').onclick=()=>selectPlayer(null);
+        const raycaster=new THREE.Raycaster(), pointer=new THREE.Vector2();
+        const groundPlane=new THREE.Plane(new THREE.Vector3(0,1,0),0);
+        let pointerStart=null;
+        renderer.domElement.addEventListener('pointerdown',e=>{pointerStart=e.button===0&&e.isPrimary?{x:e.clientX,y:e.clientY,id:e.pointerId}:null;});
+        renderer.domElement.addEventListener('pointercancel',()=>{pointerStart=null;});
+        renderer.domElement.addEventListener('pointerup',e=>{
+            const start=pointerStart;pointerStart=null;
+            if(!start||start.id!==e.pointerId||e.button!==0||Math.hypot(e.clientX-start.x,e.clientY-start.y)>5)return;
+            const rect=renderer.domElement.getBoundingClientRect();
+            pointer.set((e.clientX-rect.left)/rect.width*2-1,1-(e.clientY-rect.top)/rect.height*2);
+            scene.updateMatrixWorld(true);camera.updateMatrixWorld(true);raycaster.setFromCamera(pointer,camera);
+            const hits=raycaster.intersectObjects(activePlayers.flatMap(p=>p.mesh.children.slice(0,7)),true);
+            if(hits.length){let obj=hits[0].object;while(obj&&!activePlayers.some(p=>p.mesh===obj))obj=obj.parent;
+                const player=activePlayers.find(p=>p.mesh===obj);if(player){selectPlayer(selectedPlayer===player?null:player);return;}}
+            const point=raycaster.ray.intersectPlane(groundPlane,new THREE.Vector3());
+            if(point&&Math.abs(point.x)<=boxWidth/2&&Math.abs(point.z)<=boxDepth/2){
+                document.getElementById('defense-x').value=Number(point.x.toFixed(2));
+                document.getElementById('defense-z').value=Number(point.z.toFixed(2));validateLoadForm();
+            }
         });
         // 透過本機 HTTP server 開啟時，預設使用 brain_basic.js 和 physical_0.js。
         // 若直接 file:// 開啟，瀏覽器可能禁止 fetch；可改用上方檔案選擇器。
@@ -574,8 +635,9 @@
         Promise.all([fetch('brain_basic.js').then(r => { if (!r.ok) throw Error('brain'); return r.text(); }),
                      fetch('physical_0.js').then(r => { if (!r.ok) throw Error('physical'); return r.text(); })])
           .then(([brain, physical]) => {
-              if (!brainInput.files.length) brainSource = brain;
-              if (!physicalInput.files.length) { parsePhysicalSource(physical); physicalSource = physical; }
+              if (!brainGeneration && !brainSource) {brainSource = brain;brainFilename='brain_basic.js';}
+              if (!physicalGeneration && !physicalSource) { parsePhysicalSource(physical); physicalSource = physical;physicalFilename="physical_0.js"; }
+              refreshLabels();
               validateLoadForm();
           }).catch(() => { loadStatus.textContent = '請選取 brain_basic.js 與 physical_0.js（直接開啟 HTML 時需手動選檔）'; });
         }
@@ -588,40 +650,47 @@
 
 				const defenseXInput = document.getElementById('defense-x');
 
-        // 藍隊 X 為正數，紅隊 X 為負數
-				const rawX = Number(defenseXInput.value);
-				const x = team === 'blue'
-					? Math.abs(rawX)
-					: -Math.abs(rawX);
-
-        // 更新畫面上的回防 X
-				defenseXInput.value = x;
-
-				const z = Number(document.getElementById('defense-z').value);
+                const x = Number(defenseXInput.value);
+                const z = Number(document.getElementById('defense-z').value);
                 if (!Number.isFinite(x) || !Number.isFinite(z) || Math.abs(x) > 51.5 || Math.abs(z) > 33)
                     throw new Error('回防座標超出球場範圍');
+                if ((team==='blue' && x<0)||(team==='red' && x>0)) throw new Error('回防位置必須在己方半場');
+                if(selectedPlayer && recording) throw new Error('錄製期間不可更新既有球員');
                 const parsed = parsePhysicalSource(physicalSource);
-                const brain = parseBrainSource(brainSource, brainInput.files[0]?.name || 'brain_basic.js');
+                const brain = parseBrainSource(brainSource, brainFilename);
                 function makeWorker(parts){const url=URL.createObjectURL(new Blob(parts,{type:'text/javascript'}));try{return new Worker(url);}finally{URL.revokeObjectURL(url);}}
-                const worker=makeWorker([brainAPI,'\n;\n',brainSource,'\n;\n',brainRunner]);
+                const existing=selectedPlayer;
+                const config={brainSource,physicalSource,brainFilename,physicalFilename,skillSources:skillSources.slice()};
+                const replaceBrain=!existing||existing.config.brainSource!==brainSource;
+                const replaceAction=!existing||JSON.stringify(existing.config.skillSources)!==JSON.stringify(skillSources);
+                const worker=replaceBrain?makeWorker([brainAPI,'\n;\n',brainSource,'\n;\n',brainRunner]):existing.worker;
                 let actionWorker;
-                try {actionWorker=makeWorker([actionSource,'\n;\n',...skillSources.map(s=>s.source+'\n;\n'),actionRunner]);} catch(e){worker.terminate();throw e;}
-                const id = nextPlayerId++;
+                try {actionWorker=replaceAction?makeWorker([actionSource,'\n;\n',...skillSources.map(s=>s.source+'\n;\n'),actionRunner]):existing.actionWorker;} catch(e){if(replaceBrain)worker.terminate();throw e;}
+                const id = existing?existing.id:nextPlayerId++;
                 const name = `${[parsed.name,brain.name,...skillSources.map(s=>s.name)].join(" + ")} #${id}`;
-                const model = spawnPlayerModel(team, x, z, name);
-                const player = {
-                    id, name, team, mesh: model.group, fillMesh: model.fillMesh, worker, actionWorker, phase: null,
-                    physical: parsed.physical, defensePosition: { x, z },
-                    assignedPosition: { x, z },
-                    state: { position: { x, z }, velocity: { x: 0, z: 0 },
-                        facing: team === 'red' ? Math.PI / 2 : -Math.PI / 2,
-                        stamina: parsed.physical.maxStamina, restTimer: 0, kickCooldown: 0 },
-                    wish: null, status: '等待大腦啟動', pending: false, seq: 0, brainSkipRemaining: 0, brainElapsed: 0
+                const model = existing?null:spawnPlayerModel(team, x, z, name);
+                const player = existing || {
+                    id, mesh:model.group, fillMesh:model.fillMesh, marker:model.marker, jerseyMat:model.jerseyMat,
+                    state:{position:{x,z},velocity:{x:0,z:0},facing:team==='red'?Math.PI/2:-Math.PI/2,
+                        stamina:parsed.physical.maxStamina,restTimer:0,kickCooldown:0},seq:0
                 };
+                if(existing){
+                    const ratio=Math.max(0,Math.min(1,player.state.stamina/player.physical.maxStamina));
+                    player.state.stamina=ratio*parsed.physical.maxStamina;
+                    const v=player.state.velocity, speed=Math.hypot(v.x,v.z);
+                    if(speed>parsed.physical.maxRunSpeed){v.x*=parsed.physical.maxRunSpeed/speed;v.z*=parsed.physical.maxRunSpeed/speed;}
+                    if(replaceBrain)player.worker.terminate();
+                    if(replaceAction)player.actionWorker.terminate();
+                    player.seq++;
+                    player.jerseyMat.color.setHex(team==='red'?0xe53935:0x1e88e5);
+                }
+                Object.assign(player,{name,team,config,worker,actionWorker,physical:parsed.physical,
+                    defensePosition:{x,z},assignedPosition:{x,z},phase:null,wish:null,pending:false,
+                    actionBase:null,actionStatus:null,brainSkipRemaining:0,brainElapsed:0,status:'等待大腦啟動'});
                 const fail = message => {player.pending=false;player.phase=null;player.wish=null;player.status=message;};
                 const finish = (wish,status) => {player.pending=false;player.phase=null;RULES.acceptBrainWish(player,wish);player.status=status;};
                 worker.onmessage = e => {
-                    if (!player.pending || player.phase!=='brain' || e.data.id!==player.seq) return;
+                    if (player.worker!==worker || !player.pending || player.phase!=='brain' || e.data.id!==player.seq) return;
                     if(e.data.error){fail('大腦錯誤：'+e.data.error);return;}
                     try {
                         const w=e.data.wish||{}, obs=observe(player);
@@ -636,15 +705,15 @@
                     }catch(err){fail(String(err));}
                 };
                 actionWorker.onmessage=e=>{
-                    if(!player.pending||player.phase!=='action'||e.data.id!==player.seq)return;
+                    if(player.actionWorker!==actionWorker||!player.pending||player.phase!=='action'||e.data.id!==player.seq)return;
                     if(e.data.error){fail('動作錯誤：'+e.data.error);return;}
                     finish({...player.actionBase,kick:e.data.kick},player.actionStatus);
                 };
-                worker.onerror=e=>{fail('大腦執行錯誤');console.error(e);};
-                actionWorker.onerror=e=>{fail('動作執行錯誤');console.error(e);};
-                activePlayers.push(player);
+                worker.onerror=e=>{if(player.worker!==worker)return;fail('大腦執行錯誤');console.error(e);};
+                actionWorker.onerror=e=>{if(player.actionWorker!==actionWorker)return;fail('動作執行錯誤');console.error(e);};
+                if(!existing)activePlayers.push(player);
                 updateKickoffPermission();
-                loadStatus.textContent = '已載入 ' + name + '（' + team + '）';
+                loadStatus.textContent = (existing?'已更新 ':'已載入 ') + name + '（' + team + '）';
             } catch (e) { loadStatus.textContent = '載入失敗：' + e.message; }
         });
 
