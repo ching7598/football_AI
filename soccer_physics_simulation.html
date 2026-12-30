@@ -602,11 +602,25 @@
         document.getElementById('btn-unselect').onclick=()=>selectPlayer(null);
         const raycaster=new THREE.Raycaster(), pointer=new THREE.Vector2();
         const groundPlane=new THREE.Plane(new THREE.Vector3(0,1,0),0);
+        // Ground-click marker: a single yellow X, independent of player meshes.
+        const groundMarker=new THREE.Group();
+        const groundMarkerMaterial=new THREE.MeshBasicMaterial({color:0xffd600,depthTest:false,depthWrite:false});
+        for(const angle of [Math.PI/4,-Math.PI/4]){
+            const bar=new THREE.Mesh(new THREE.PlaneGeometry(1.5,0.16),groundMarkerMaterial);
+            bar.rotation.x=-Math.PI/2;
+            bar.rotateZ(angle);
+            bar.renderOrder=100;
+            groundMarker.add(bar);
+        }
+        groundMarker.visible=false;
+        scene.add(groundMarker);
+        let lastGroundClick=null;
         let pointerStart=null;
         renderer.domElement.addEventListener('pointerdown',e=>{pointerStart=e.button===0&&e.isPrimary?{x:e.clientX,y:e.clientY,id:e.pointerId}:null;});
         renderer.domElement.addEventListener('pointercancel',()=>{pointerStart=null;});
         renderer.domElement.addEventListener('pointerup',e=>{
             const start=pointerStart;pointerStart=null;
+            lastGroundClick=null;
             if(!start||start.id!==e.pointerId||e.button!==0||Math.hypot(e.clientX-start.x,e.clientY-start.y)>5)return;
             const rect=renderer.domElement.getBoundingClientRect();
             pointer.set((e.clientX-rect.left)/rect.width*2-1,1-(e.clientY-rect.top)/rect.height*2);
@@ -617,8 +631,18 @@
             const point=raycaster.ray.intersectPlane(groundPlane,new THREE.Vector3());
             if(point&&Math.abs(point.x)<=boxWidth/2&&Math.abs(point.z)<=boxDepth/2){
                 document.getElementById('defense-x').value=Number(point.x.toFixed(2));
-                document.getElementById('defense-z').value=Number(point.z.toFixed(2));validateLoadForm();
+                document.getElementById('defense-z').value=Number(point.z.toFixed(2));
+                groundMarker.position.set(point.x,0.06,point.z);
+                groundMarker.visible=true;
+                lastGroundClick={x:e.clientX,y:e.clientY,time:performance.now()};
+                validateLoadForm();
             }
+        });
+        renderer.domElement.addEventListener('dblclick',e=>{
+            if(e.button!==0||!lastGroundClick||performance.now()-lastGroundClick.time>500||
+                Math.hypot(e.clientX-lastGroundClick.x,e.clientY-lastGroundClick.y)>5)return;
+            lastGroundClick=null;
+            if(!loadBtn.disabled)loadBtn.click();
         });
         // 透過本機 HTTP server 開啟時，預設使用 brain_basic.js 和 physical_0.js。
         // 若直接 file:// 開啟，瀏覽器可能禁止 fetch；可改用上方檔案選擇器。
