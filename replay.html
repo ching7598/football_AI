@@ -230,6 +230,13 @@
                 transform: translateX(-50%) scale(1.05);
             }
         }
+        .seek-row { display:flex; align-items:center; gap:6px; }
+        .seek-row button { width:auto; white-space:nowrap; padding:7px; margin:0; }
+        .seek-row input { flex:1; min-width:0; }
+        #object-editor label { align-items:center; gap:10px; margin:8px 0; }
+        #object-editor input, #object-editor select { width:75%; box-sizing:border-box; padding:7px; background:#181818; color:#eee; border:1px solid #666; border-radius:4px; }
+        button:disabled, #object-editor input:disabled, #object-editor select:disabled { opacity:.45; cursor:not-allowed; }
+        #edit-status { font-size:.85rem; overflow-wrap:anywhere; }
     </style>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
@@ -280,6 +287,8 @@
             <span id="time">0.0 / 0.0 秒</span>
         </label>
 
+        <div class="seek-row">
+        <button id="prev-frame" disabled>上1格</button>
         <input
             id="seek"
             type="range"
@@ -289,9 +298,21 @@
             value="0"
             disabled
         >
+        <button id="next-frame" disabled>下1格</button>
+        </div>
 
     </div>
 
+    <div class="load-player-box" id="object-editor">
+        <h3>物件座標編輯</h3>
+        <label>物件 <select id="object-select" disabled><option value="">請選擇</option></select></label>
+        <label>X <input id="coord-x" type="number" step="any" disabled></label>
+        <label>Y <input id="coord-y" type="number" step="any" disabled></label>
+        <label>Z <input id="coord-z" type="number" step="any" disabled></label>
+        <button id="save-coords" disabled>儲存</button>
+        <button id="export-csv" disabled>匯出新CSV</button>
+        <p id="edit-status" role="status">播放中可選取物件；暫停後可預覽座標修改，按儲存才生效。</p>
+    </div>
     <p>
         左鍵拖曳旋轉視角，右鍵拖曳平移，
         滾輪縮放。觸控可旋轉及雙指縮放。
@@ -930,6 +951,85 @@
     let playing = false;
     let last = performance.now();
     let generation = 0;
+    let selectedId = '', csvHeader = [], csvName = '', csvBOM = '', csvEOL = '\n';
+    let dirty = false, loading = false;
+    const axes = ['x','y','z'];
+    const markerCanvas = document.createElement('canvas');
+    markerCanvas.width = markerCanvas.height = 128;
+    const mc = markerCanvas.getContext('2d');
+    mc.font = 'bold 100px sans-serif'; mc.textAlign = 'center'; mc.textBaseline = 'middle';
+    mc.lineWidth = 10; mc.strokeStyle = '#111'; mc.strokeText('✓',64,64);
+    mc.fillStyle = '#69ff70'; mc.fillText('✓',64,64);
+    const selectionMarker = new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(markerCanvas),depthTest:false,depthWrite:false,transparent:true}));
+    selectionMarker.scale.set(1.5,1.5,1); selectionMarker.renderOrder=1001;
+    selectionMarker.visible=false; scene.add(selectionMarker);
+    const frameIndex = () => Math.max(0,Math.min(frames.length-1,Math.round(current*10)));
+    const selectedData = () => frames[frameIndex()]?.objects.get(selectedId);
+    const selectedModel = () => selectedId==='ball'?ball:models.get(selectedId);
+    function updateEditor(force=false) {
+        const p=selectedData(), m=selectedModel();
+        const available=!!(frames.length && !loading);
+        $('object-select').disabled=!available;
+        $('export-csv').disabled=!available;
+        $('prev-frame').disabled=!available||playing||frameIndex()===0;
+        $('next-frame').disabled=!available||playing||frameIndex()===frames.length-1;
+        const editable=available&&!playing&&!!p;
+        for(const axis of axes){
+            const input=$('coord-'+axis); input.disabled=!editable;
+            if(force||playing||!dirty) input.value=p?(playing&&m?m.position[axis]:p[axis]):'';
+        }
+        $('save-coords').disabled=!editable||!dirty||!axes.every(a=>{const v=$('coord-'+a).value;return v.trim()!==''&&Number.isFinite(Number(v));});
+        selectionMarker.visible=!!(available&&m&&m.visible&&p);
+        if(selectionMarker.visible){selectionMarker.position.copy(m.position);selectionMarker.position.y+=selectedId==='ball'?ball.geometry.parameters.radius+0.9:3.6;}
+    }
+    function discardDraft(){dirty=false;}
+    function selectObject(id){
+        if(id===selectedId)return;
+        discardDraft(); selectedId=id; $('object-select').value=id;
+        showFrame(); updateEditor(true);
+    }
+    $('object-select').onchange=()=>selectObject($('object-select').value);
+    for(const a of axes) $('coord-'+a).oninput=()=>{
+        if(playing||loading)return;
+        const p=selectedData(), m=selectedModel();
+        if(!p||!m)return;
+        dirty=axes.some(k=>{const v=$('coord-'+k).value;return v===''||Number(v)!==p[k];});
+        // Preview only: never write to frames or CSV until Save.
+        for(const k of axes){
+            const v=$('coord-'+k).value;
+            m.position[k]=v.trim()!==''&&Number.isFinite(Number(v))?Number(v):p[k];
+        }
+        updateEditor();
+    };
+    $('save-coords').onclick=()=>{
+        if($('save-coords').disabled||playing||loading)return;
+        const frame=frames[frameIndex()], p=selectedData();
+        for(const a of axes){const v=Number($('coord-'+a).value); if(v!==p[a]){p[a]=v;frame.cells[csvHeader.indexOf(selectedId+'_'+a)]=String(v);}}
+        discardDraft(); showFrame(); $('edit-status').textContent=`已儲存 ${selectedId}：${current.toFixed(1)} 秒影格`;
+    };
+    function stepFrame(delta){if(playing||loading||!frames.length)return; discardDraft();current=frames[Math.max(0,Math.min(frames.length-1,frameIndex()+delta))].t;showFrame();}
+    $('prev-frame').onclick=()=>stepFrame(-1);
+    $('next-frame').onclick=()=>stepFrame(1);
+    $('export-csv').onclick=()=>{
+        if(!frames.length||loading)return;
+        const content=csvBOM+[csvHeader.join(','),...frames.map(f=>f.cells.join(','))].join(csvEOL)+csvEOL;
+        const url=URL.createObjectURL(new Blob([content],{type:'text/csv;charset=utf-8'}));
+        const a=document.createElement('a');a.href=url;a.download=csvName.replace(/\.csv$/i,'')+'_edited.csv';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    };
+    const raycaster=new THREE.Raycaster(); let pointerStart=null;
+    renderer.domElement.addEventListener('pointerdown',e=>{pointerStart=!loading&&e.button===0?{x:e.clientX,y:e.clientY,id:e.pointerId}:null;});
+    renderer.domElement.addEventListener('pointercancel',()=>{pointerStart=null;});
+    renderer.domElement.addEventListener('pointerup',e=>{
+        const start=pointerStart;pointerStart=null;
+        if(!start||start.id!==e.pointerId||loading||Math.hypot(e.clientX-start.x,e.clientY-start.y)>5||!frames.length)return;
+        const r=renderer.domElement.getBoundingClientRect();
+        raycaster.setFromCamera(new THREE.Vector2((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1),camera);
+        scene.updateMatrixWorld(true);
+        const targets=[...models.entries(),['ball',ball]].filter(([id,m])=>m.visible);
+        const meshes=[]; const owners=new Map();
+        for(const [id,m] of targets)m.traverse(o=>{if(o.isMesh&&o.visible){let n=o;while(n&&n.visible&&n!==m)n=n.parent;if(n===m){meshes.push(o);owners.set(o,id);}}});
+        const hit=raycaster.intersectObjects(meshes,false)[0];if(hit)selectObject(owners.get(hit.object));
+    });
 
 
     // ==========================================
@@ -946,6 +1046,9 @@
             value
                 ? '⏸ 暫停'
                 : '▶ 播放';
+        discardDraft();
+        if(!playing && frames.length) {current=frames[frameIndex()].t;showFrame();}
+        updateEditor(true);
     }
 
 
@@ -1189,6 +1292,7 @@
 
                 return {
                     t,
+                    cells: c,
                     objects
                 };
             });
@@ -1201,7 +1305,7 @@
         return {
 
             players,
-
+            header,
             radius,
 
             color:
@@ -1342,7 +1446,9 @@
 
         const token = ++generation;
 
+        loading=true;
         setPlaying(false);
+        $('play').disabled=true; $('seek').disabled=true;
 
         try {
 
@@ -1354,10 +1460,8 @@
                 throw Error('請選擇兩個檔案');
             }
 
-            const result = parseRecording(
-                await x.text(),
-                await c.text()
-            );
+            const csvText=await c.text();
+            const result = parseRecording(await x.text(),csvText);
 
             if (token !== generation) {
                 return;
@@ -1423,6 +1527,9 @@
             // 儲存重播資料
 
             frames = result.data;
+            csvHeader=result.header; csvName=c.name; csvBOM=csvText.startsWith('\uFEFF')?'\uFEFF':''; csvEOL=csvText.includes('\r\n')?'\r\n':'\n';
+            $('object-select').replaceChildren(new Option('請選擇',''),...result.players.map(p=>new Option(p.id,p.id)),new Option('ball（足球）','ball'));
+            selectedId=''; discardDraft(); $('edit-status').textContent='播放中可選取物件；暫停後可預覽座標修改，按儲存才生效。';
 
             errorTimes = result.errors;
 
@@ -1459,6 +1566,8 @@
                 $('status').textContent =
                     '載入失敗：' + e.message;
             }
+        } finally {
+            if(token===generation){loading=false; $('play').disabled=!frames.length; $('seek').disabled=!frames.length; updateEditor(true);}
         }
     };
 
@@ -1607,6 +1716,7 @@
             frames.at(-1).t.toFixed(1) +
 
             ' 秒';
+        updateEditor();
     }
 
 
@@ -1644,7 +1754,9 @@
 
     $('seek').oninput = () => {
 
+        discardDraft();
         current = Number($('seek').value);
+        if(!playing)current=frames[frameIndex()].t;
 
         last = performance.now();
 
