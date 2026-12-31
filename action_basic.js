@@ -15,8 +15,17 @@ self.actions={
  zero,zeroKick,resolve,ball,force,
  turn(c,target,options={}){if(options.delta!==undefined)return wrap(options.delta);if(options.angle!==undefined)return wrap(options.angle-c.obs.self.facing);target=resolve(c,target);if(!target)return 0;const p=pos(target),s=c.obs.self;return wrap(Math.atan2(p.x-s.position.x,p.z-s.position.z)-s.facing);},
  move(c,target,arrivalMs=0,options={}){target=resolve(c,target);if(!target)return zero();const s=c.obs.self,p=pos(target),dx=p.x-s.position.x,dz=p.z-s.position.z,d=Math.hypot(dx,dz);if(d<1e-9)return zero();const x=dx/d,z=dz/d,limit=directionLimit(c,x,z);const speed=Math.min(limit,arrivalMs>0?d/(arrivalMs/1000):Infinity,options.speed??Infinity,limit*(options.effort??1));if(options.coast&&Math.hypot(s.velocity.x,s.velocity.z)>speed)return zero();return {x:x*speed/limit,z:z*speed/limit};},
- shoot(c,target,options={}){return full(c,target,options.elevation??Math.atan2(12,75));},
- pass(c,target,options={}){return full(c,target,options.elevation??0);},
+ shoot(c,target,arrivalSeconds){
+   const b=ball(c),q=resolve(c,target);if(!b||!q)return zeroKick();
+   const p=pos(q);
+   // Basic shooting aims geometrically; no ballistic/time compensation.
+   if(!Number.isFinite(p.y))return full(c,p,Math.atan2(12,75));
+   const dx=p.x-b.position.x,dy=p.y-b.position.y,dz=p.z-b.position.z;
+   const n=Math.hypot(dx,dy,dz);if(n<1e-9)return zeroKick();
+   const f=c.obs.self.maxKickForce;
+   return {x:f*dx/n,y:f*dy/n,z:f*dz/n};
+ },
+ pass(c,target,arrivalSeconds){return full(c,target,0);},
  stopBall(c,options={}){const b=ball(c);if(!b)return zeroKick();return force(c,{x:-b.velocity.x,y:-(b.velocity.y||0),z:-b.velocity.z});},
  dribble(c,target,arrivalMs,options={}){const b=ball(c);target=resolve(c,target);if(!b||!target||!(arrivalMs>0))return {move:zero(),kick:zeroKick(),turn:0};const p=pos(target),s=c.obs.self,dx=p.x-s.position.x,dz=p.z-s.position.z,d=Math.hypot(dx,dz),t=arrivalMs/1000;const speed=Math.min(s.maxRunSpeed,d/t),lead=options.lead??0.55;const q={x:p.x+(d?dx/d*lead:0),z:p.z+(d?dz/d*lead:0)};const bx=q.x-b.position.x,bz=q.z-b.position.z;const k=-60*Math.log(c.obs.physics.frictionCoefficient),factor=k/(1-Math.exp(-k*t));const vx=options.ballVelocity?.x??bx*factor,vz=options.ballVelocity?.z??bz*factor;return {move:this.move(c,p,arrivalMs,{speed}),kick:force(c,{x:vx-b.velocity.x,y:-(b.velocity.y||0),z:vz-b.velocity.z}),turn:this.turn(c,p)};}
 };

@@ -13,8 +13,12 @@ self.actions={
  zero,zeroKick,resolve,ball,
  turn(c,target,options={}){if(options.delta!==undefined)return wrap(options.delta);if(options.angle!==undefined)return wrap(options.angle-c.obs.self.facing);target=resolve(c,target);if(!target)return 0;const p=pos(target),s=c.obs.self;return wrap(Math.atan2(p.x-s.position.x,p.z-s.position.z)-s.facing);},
  move(c,target,arrivalMs=0,options={}){target=resolve(c,target);if(!target)return zero();const s=c.obs.self,p=pos(target),dx=p.x-s.position.x,dz=p.z-s.position.z,d=Math.hypot(dx,dz);if(d<1e-9)return zero();const x=dx/d,z=dz/d,limit=directionLimit(c,x,z);const speed=Math.min(limit,arrivalMs>0?d/(arrivalMs/1000):Infinity,options.speed??Infinity,limit*(options.effort??1));if(options.coast&&Math.hypot(s.velocity.x,s.velocity.z)>speed)return zero();return {x:x*speed/limit,z:z*speed/limit};},
- shoot(c,t,opt={}){t=resolve(c,t);return {type:'shoot',target:t?.position||t,elevation:opt.elevation};},
- pass(c,t){return {type:'pass',targetId:typeof t==='object'?t.id:t};},
+ shoot(c,t,arrivalSeconds){t=resolve(c,t);const p=t?.position||t;return {type:'shoot',target:p&&{x:p.x,y:p.y,z:p.z},arrivalSeconds};},
+ pass(c,t,arrivalSeconds){
+   // Legacy teammate calls remain valid when no time is supplied.
+   if(arrivalSeconds===undefined && (typeof t==='string'||t?.id))return {type:'pass',targetId:typeof t==='object'?t.id:t};
+   t=resolve(c,t);return {type:'pass',target:t?.position||t,arrivalSeconds};
+ },
  stopBall(){return {type:'stopBall'};},
  dribble(c,t,ms){t=resolve(c,t);return {move:this.move(c,t,ms),turn:this.turn(c,t),kick:{type:'dribble',target:t?.position||t,arrivalMs:ms}};}
 }; Object.freeze(self.actions);
